@@ -12,13 +12,18 @@ from sklearn.linear_model import LogisticRegression, Ridge, SGDClassifier, SGDRe
 from sklearn.metrics import accuracy_score, r2_score, roc_auc_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import StratifiedKFold
+
 
 import time
-# ==========================================
-# 1. ADAPTER (Train vs. Test Split)
-# ==========================================
 import numpy as np
 import pandas as pd
+
+                
+import matplotlib.pyplot as plt
+
+
+from sklearn.metrics import confusion_matrix, classification_report
 
 
 def _extract_single_split(outputs: dict, dataloader, factors: tuple):
@@ -27,6 +32,10 @@ def _extract_single_split(outputs: dict, dataloader, factors: tuple):
     direkt aus `dataloader.dataset.labels` (ohne Bilder von der Festplatte zu laden!).
     """
     dataset = getattr(dataloader, "dataset", dataloader)
+    
+    # make function subset safe 
+    while hasattr(dataset, "dataset"):
+        dataset = dataset.dataset
     
     modalities = list(outputs.keys())
     first_mod = modalities[0] if isinstance(modalities, (list, tuple)) else modalities
@@ -94,85 +103,80 @@ def adapt_train_test_for_paper_eval(
     return z_combined, y_combined, single_split_indices
 
 
-def phenotype_predictor(
-    z_train, y_train, z_test, y_test, phenotypes, kfold_indices,
-    regression_phenos=("spotlight_pos",), mask=None, n_pca=None
-):
+def predict_regression(X_train, X_test, Y_train, Y_test, n_pca= None): 
+    r2_test, r2_train = [], []
+    predictor = make_pipeline(
+        StandardScaler(with_mean=True),
+        Ridge(solver="lsqr", max_iter=250000)
+    )
+    if n_pca is not None and n_pca < X_train.shape[-1]:
+        pca = PCA(n_components=n_pca)
+        X_train = pca.fit_transform(X_train)
+        X_test = pca.transform(X_test)
+
+    predictor.fit(X_train, Y_train)
+    r2_test.append(r2_score(Y_test, predictor.predict(X_test)))
+    r2_train.append(r2_score(Y_train, predictor.predict(X_train)))
+    return [r2_train, r2_test]
+
+def predict_classification(X_train, X_test, Y_train, Y_test, n_pca = None):
+    acc_test, acc_train = [], []
+    # StandardScaler verhindert ConvergenceWarning beim saga-Solver
+    predictor = make_pipeline(
+        StandardScaler(with_mean=True),
+        LogisticRegression(
+            penalty="elasticnet",
+            solver="saga",
+            class_weight="balanced",
+            l1_ratio=0.5,
+            max_iter=3000
+        )
+    )
+
+    if n_pca is not None and n_pca < X_train.shape[-1]:
+        pca = PCA(n_components=n_pca)
+        X_train = pca.fit_transform(X_train)
+        X_test = pca.transform(X_test)
+
+    predictor.fit(X_train, Y_train)
+    acc_test.append(accuracy_score(Y_test, predictor.predict(X_test)))
+    acc_train.append(accuracy_score(Y_train, predictor.predict(X_train)))  
+
+    pred_test = predictor.predict(X_test)
+
+    print(confusion_matrix(Y_test, pred_test), flush=True)
+    print(classification_report(Y_test, pred_test),  flush=True)
+    return [acc_train, acc_test]
+
+def phenotype_predictor(X_train, X_test, Y_train, Y_test, phenotypes, regression_phenos=("spotlight_pos",), mask=None, n_pca=None): 
     phenotypes_scores = {}
     if mask is not None:
         if tf.reduce_sum(mask) == 0:
             for pheno in phenotypes:
-                # Einheitliches Format [[train_scores], [test_scores]]
                 phenotypes_scores[pheno] = [[0.0], [0.0]]
             return phenotypes_scores
-        z_test = np.take(z_test, np.argwhere(mask == 1)[:, 0], axis=1)
-        z_train = np.take(z_train, np.argwhere(mask == 1)[:, 0], axis=1)
+        X_test = np.take(X_test, np.argwhere(mask == 1)[:, 0], axis=1)
+        X_train = np.take(X_train, np.argwhere(mask == 1)[:, 0], axis=1)
 
     for pheno in phenotypes:
+        is_regression = pheno in regression_phenos
         start = time.perf_counter()
         print(f"starting with {pheno}", flush=True)
-        if n_pca == 0 or z_train.shape[-1] == 0:
+        if n_pca == 0 or X_train.shape[-1] == 0:
             phenotypes_scores[pheno] = [[0.0], [0.0]]
             continue
-
-        is_regression = pheno in regression_phenos
-        print(is_regression, pheno, phenotypes, regression_phenos, flush=True)
-        # --- Zweig A: Regression (spotlight_position) ---
-        if is_regression:
-            r2_test, r2_train = [], []
-            for (train_index, test_index) in kfold_indices:
-                predictor = make_pipeline(
-                    StandardScaler(with_mean=True),
-                    Ridge(solver="lsqr", max_iter=250000)
-                )
-                X_train, X_test = z_train[train_index], z_train[test_index]
-                Y_train, Y_test = y_train[pheno].to_numpy()[train_index], y_train[pheno].to_numpy()[test_index]
-
-                if n_pca is not None and n_pca < X_train.shape[-1]:
-                    pca = PCA(n_components=n_pca)
-                    X_train = pca.fit_transform(X_train)
-                    X_test = pca.transform(X_test)
-
-                predictor.fit(X_train, Y_train)
-                r2_test.append(r2_score(Y_test, predictor.predict(X_test)))
-                r2_train.append(r2_score(Y_train, predictor.predict(X_train)))
-            phenotypes_scores[pheno] = [r2_train, r2_test]
-
-        # --- Zweig B: Klassifikation ---
-        else:
-            acc_test, acc_train = [], []
-            for (train_index, test_index) in kfold_indices:
-                # StandardScaler verhindert ConvergenceWarning beim saga-Solver
-                predictor = make_pipeline(
-                    StandardScaler(with_mean=True),
-                    LogisticRegression(
-                        penalty="elasticnet",
-                        solver="saga",
-                        class_weight="balanced",
-                        l1_ratio=0.5,
-                        max_iter=3000
-                    )
-                )
-                X_train, X_test = z_train[train_index], z_train[test_index]
-                Y_train, Y_test = y_train[pheno].to_numpy()[train_index], y_train[pheno].to_numpy()[test_index]
-
-                if n_pca is not None and n_pca < X_train.shape[-1]:
-                    pca = PCA(n_components=n_pca)
-                    X_train = pca.fit_transform(X_train)
-                    X_test = pca.transform(X_test)
-
-                predictor.fit(X_train, Y_train)
-                acc_test.append(accuracy_score(Y_test, predictor.predict(X_test)))
-                acc_train.append(accuracy_score(Y_train, predictor.predict(X_train)))
-            phenotypes_scores[pheno] = [acc_train, acc_test]
-
-        print(f"predicted {pheno}: {time.perf_counter() - start:.2f}s, {phenotypes_scores[pheno]}",
-                        flush=True
-                    )
+        
+        if is_regression: 
+            phenotypes_scores[pheno] = predict_regression(X_train, X_test, Y_train, Y_test, n_pca=n_pca)
+        else: 
+            phenotypes_scores[pheno] = predict_classification(X_train, X_test, Y_train, Y_test, n_pca=n_pca)
+        
+        print(f"predicted {pheno}: {time.perf_counter() - start:.2f}s, {phenotypes_scores[pheno]}", flush=True)
 
     return phenotypes_scores
 
-
+        
+    
 def phenotype_predictor_lf(
     z_train_1, y_train_1, z_train_2, y_train_2, phenotypes, kfold_indices,
     regression_phenos=("spotlight_pos",)
@@ -237,10 +241,6 @@ def phenotype_predictor_lf(
 
     return phenotypes_scores
 
-                
-import matplotlib.pyplot as plt
-import numpy as np
-import pandas as pd
 
 
 def run_eval_to_csv_and_plot(
@@ -257,13 +257,17 @@ def run_eval_to_csv_and_plot(
     Führt die komplette Evaluation durch, speichert alle Metriken als CSV
     und erstellt einen übersichtlichen Bar-Chart-Vergleich als PNG/PDF.
     """
-    z_all, y_all, split_indices = adapt_train_test_for_paper_eval(
-        train_outputs=train_outputs,
-        test_outputs=test_outputs,
-        train_loader=train_loader,
-        test_loader=test_loader,
-        factors=factors
-    )
+    # z_all, y_all, split_indices = adapt_train_test_for_paper_eval(
+    #     train_outputs=train_outputs,
+    #     test_outputs=test_outputs,
+    #     train_loader=train_loader,
+    #     test_loader=test_loader,
+    #     factors=factors
+    # )
+
+
+    X_train, Y_train = _extract_single_split(train_outputs, train_loader, factors)
+    X_test, Y_test = _extract_single_split(test_outputs, test_loader, factors)
 
     modalities = list(train_outputs.keys())
     mod1, mod2 = modalities, modalities
@@ -272,7 +276,8 @@ def run_eval_to_csv_and_plot(
     rows = []
 
     for factor in factors:
-        n_classes = len(np.unique(y_all[factor].to_numpy()))
+        #n_classes = len(np.unique(y_all[factor].to_numpy()))
+        n_classes = len(np.unique(Y_train[factor].to_numpy()))
         if factor in regression_phenos:
             metric_name = "R²"
         elif n_classes == 2:
@@ -283,13 +288,21 @@ def run_eval_to_csv_and_plot(
         # 1. Unimodale Auswertung (jede Modalität einzeln)
         for mod in modalities:
             for rep_type in rep_types:
+                # res = phenotype_predictor(
+                #     z_train=z_all[mod][rep_type],
+                #     y_train=y_all,
+                #     z_test=z_all[mod][rep_type],
+                #     y_test=y_all,
+                #     phenotypes=[factor],
+                #     kfold_indices=split_indices,
+                #     regression_phenos=regression_phenos
+                # )
                 res = phenotype_predictor(
-                    z_train=z_all[mod][rep_type],
-                    y_train=y_all,
-                    z_test=z_all[mod][rep_type],
-                    y_test=y_all,
+                    X_train=X_train[mod][rep_type], 
+                    X_test=X_test[mod][rep_type], 
+                    Y_train=Y_train[factor].to_numpy(), 
+                    Y_test=Y_test[factor].to_numpy(), 
                     phenotypes=[factor],
-                    kfold_indices=split_indices,
                     regression_phenos=regression_phenos
                 )
                 rows.append({
@@ -401,3 +414,95 @@ def run_eval_to_csv_and_plot(
     print(f"Plot erfolgreich gespeichert unter: {plot_path}")
 
     return df
+
+
+
+
+
+# def phenotype_predictor(
+#     z_train, y_train, z_test, y_test, phenotypes, kfold_indices,
+#     regression_phenos=("spotlight_pos",), mask=None, n_pca=None
+# ):
+#     phenotypes_scores = {}
+#     if mask is not None:
+#         if tf.reduce_sum(mask) == 0:
+#             for pheno in phenotypes:
+#                 # Einheitliches Format [[train_scores], [test_scores]]
+#                 phenotypes_scores[pheno] = [[0.0], [0.0]]
+#             return phenotypes_scores
+#         z_test = np.take(z_test, np.argwhere(mask == 1)[:, 0], axis=1)
+#         z_train = np.take(z_train, np.argwhere(mask == 1)[:, 0], axis=1)
+
+#     for pheno in phenotypes:
+#         start = time.perf_counter()
+#         print(f"starting with {pheno}", flush=True)
+#         if n_pca == 0 or z_train.shape[-1] == 0:
+#             phenotypes_scores[pheno] = [[0.0], [0.0]]
+#             continue
+
+#         is_regression = pheno in regression_phenos
+#         print(is_regression, pheno, phenotypes, regression_phenos, flush=True)
+#         # --- Zweig A: Regression (spotlight_position) ---
+#         if is_regression:
+#             r2_test, r2_train = [], []
+#             for (train_index, test_index) in kfold_indices:
+#                 predictor = make_pipeline(
+#                     StandardScaler(with_mean=True),
+#                     Ridge(solver="lsqr", max_iter=250000)
+#                 )
+#                 X_train, X_test = z_train[train_index], z_train[test_index]
+#                 Y_train, Y_test = y_train[pheno].to_numpy()[train_index], y_train[pheno].to_numpy()[test_index]
+
+#                 if n_pca is not None and n_pca < X_train.shape[-1]:
+#                     pca = PCA(n_components=n_pca)
+#                     X_train = pca.fit_transform(X_train)
+#                     X_test = pca.transform(X_test)
+
+#                 predictor.fit(X_train, Y_train)
+#                 r2_test.append(r2_score(Y_test, predictor.predict(X_test)))
+#                 r2_train.append(r2_score(Y_train, predictor.predict(X_train)))
+#             phenotypes_scores[pheno] = [r2_train, r2_test]
+
+#         # --- Zweig B: Klassifikation ---
+#         else:
+#             acc_test, acc_train = [], []
+#             for (train_index, test_index) in kfold_indices:
+#                 # StandardScaler verhindert ConvergenceWarning beim saga-Solver
+#                 predictor = make_pipeline(
+#                     StandardScaler(with_mean=True),
+#                     LogisticRegression(
+#                         penalty="elasticnet",
+#                         solver="saga",
+#                         class_weight="balanced",
+#                         l1_ratio=0.5,
+#                         max_iter=3000
+#                     )
+#                 )
+#                 X_train, X_test = z_train[train_index], z_train[test_index]
+#                 Y_train, Y_test = y_train[pheno].to_numpy()[train_index], y_train[pheno].to_numpy()[test_index]
+
+#                 if n_pca is not None and n_pca < X_train.shape[-1]:
+#                     pca = PCA(n_components=n_pca)
+#                     X_train = pca.fit_transform(X_train)
+#                     X_test = pca.transform(X_test)
+
+#                 predictor.fit(X_train, Y_train)
+#                 acc_test.append(accuracy_score(Y_test, predictor.predict(X_test)))
+#                 acc_train.append(accuracy_score(Y_train, predictor.predict(X_train)))
+
+                               
+
+#                 pred_test = predictor.predict(X_test)
+
+#                 print(confusion_matrix(Y_test, pred_test), flush=True)
+#                 print(classification_report(Y_test, pred_test),  flush=True)
+#             phenotypes_scores[pheno] = [acc_train, acc_test]
+
+
+
+#         print(f"predicted {pheno}: {time.perf_counter() - start:.2f}s, {phenotypes_scores[pheno]}",
+#                         flush=True
+#                     )
+
+#     return phenotypes_scores
+

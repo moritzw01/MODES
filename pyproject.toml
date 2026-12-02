@@ -8,6 +8,7 @@ requires-python = ">=3.11"
 dependencies = [
     "keras>=3.15.1",
     "keras-hub>=0.31.0",
+    "keras-nlp>=0.31.0",
     "matplotlib>=3.11.2",
     "nltk>=3.10.4",
     "numpy>=2.1.0",
@@ -17,6 +18,7 @@ dependencies = [
     "tensorflow==2.19.0",
     "tensorflow-probability>=0.25.0",
     "tf-keras==2.19.0",
-    "torch>=2.6.0",
-    "torchvision>=0.21.0",
+    "torch==2.4.1",
+    "torchaudio==2.4.1",
+    "torchvision==0.19.1",
 ]

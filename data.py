@@ -12,6 +12,7 @@ from torchvision.datasets.folder import pil_loader
 from torchvision import transforms
 from torch.utils.data import Dataset 
 import keras
+import keras_hub
 
 class OrderedCounter(Counter, OrderedDict):
     """Counter that remembers the order of elements encountered."""
@@ -73,7 +74,7 @@ class Multimodal3DIdent(Dataset):
     }
 
     def __init__(self, data_dir, modality_names, mode=None, transform=None,
-                 has_labels=True, vocab_filepath=None):
+                 has_labels=True, vocab_filepath=None, llm_type = "mini_lm"):
         """
         Args:
             data_dir (string): path to  directory.
@@ -101,22 +102,33 @@ class Multimodal3DIdent(Dataset):
         self.image_dir = os.path.join(self.data_dir_mode, "images")
 
         # load text
-        text_in_sentences, text_in_words = self._load_text()
-        self.text_in_sentences = text_in_sentences   # sentence-tokenized text
-        self.text_in_words = text_in_words           # word-tokenized text
 
-        # determine num_samples and max_sequence_length
-        self.num_samples = len(self.text_in_sentences)
-        self.max_sequence_length = \
-            max([len(sent) for sent in self.text_in_words]) + 1  # +1 for "eos"
+        self.llm_type = llm_type
+        
+        if self.llm_type == "mini_lm": 
+            self.preprocessor = keras_hub.models.BertPreprocessor.from_preset(
+                "all_minilm_l6_v2_en", 
+                sequence_length=64     
+            )
+            self.id2tokens = self._tokenize_bert()
+            self.num_samples = len(self.id2tokens)
+        else: 
+            text_in_sentences, text_in_words = self._load_text()
+            self.text_in_sentences = text_in_sentences   # sentence-tokenized text
+            self.text_in_words = text_in_words           # word-tokenized text
 
-        # load or create the vocabulary (i.e., word <-> index maps)
-        self.w2i, self.i2w = self._load_vocab(vocab_filepath)
-        self.vocab_size = len(self.w2i)
-        if vocab_filepath:
-            self.vocab_filepath = vocab_filepath
-        else:
-            self.vocab_filepath = os.path.join(self.data_dir, "vocab.json")
+            # determine num_samples and max_sequence_length
+            self.num_samples = len(self.text_in_sentences)
+            self.max_sequence_length = \
+                max([len(sent) for sent in self.text_in_words]) + 1  # +1 for "eos"
+
+            # load or create the vocabulary (i.e., word <-> index maps)
+            self.w2i, self.i2w = self._load_vocab(vocab_filepath)
+            self.vocab_size = len(self.w2i)
+            if vocab_filepath:
+                self.vocab_filepath = vocab_filepath
+            else:
+                self.vocab_filepath = os.path.join(self.data_dir, "vocab.json")
 
         # optionally, load ground-truth labels
         if has_labels:
@@ -137,6 +149,34 @@ class Multimodal3DIdent(Dataset):
                     transforms.Lambda(lambda x: x.permute(1, 2, 0))
                 ])
 
+
+    def _tokenize_bert(self): 
+        id2tokens = {}
+        with open(self.text_filepath, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+
+        id2tokens = {}
+        chunk_size = 10000
+
+        for start in range(0, len(lines), chunk_size):
+            chunk = lines[start : start + chunk_size]
+            encoded = self.preprocessor(chunk)
+
+            tok = torch.as_tensor(encoded["token_ids"], dtype=torch.int32).cpu()
+            seg = torch.as_tensor(encoded["segment_ids"], dtype=torch.int32).cpu()
+            mask = torch.as_tensor(encoded["padding_mask"], dtype=torch.bool).cpu()
+
+            # Zurück ins id2tokens-Dictionary aufteilen (jede Zeile hat jetzt garantiert 1D-Shape)
+            for offset in range(len(chunk)):
+                id2tokens[start + offset] = {
+                    "token_ids": tok[offset],
+                    "segment_ids": seg[offset],
+                    "padding_mask": mask[offset],
+                }
+
+        return id2tokens
+
+    
     def get_w2i(self, word):
         try:
             return self.w2i[word]
@@ -236,33 +276,41 @@ class Multimodal3DIdent(Dataset):
         metadata={"image_name": img_name}
     )
         # Load text
-        words = self.text_in_words[idx]
+        if self.llm_type == "mini_lm": 
+            data = self.id2tokens[idx]
+            # dummy for now 
+            words = []
+        else: 
 
-        words = words + ["{eos}"]
-        words = words[:self.max_sequence_length]
+            words = self.text_in_words[idx]
 
-        words = words + [
-            "{pad}" for _ in range(
-                self.max_sequence_length - len(words)
+            words = words + ["{eos}"]
+            words = words[:self.max_sequence_length]
+
+            words = words + [
+                "{pad}" for _ in range(
+                    self.max_sequence_length - len(words)
+                )
+            ]
+
+            token_ids = torch.tensor(
+                [self.get_w2i(w) for w in words],
+                dtype=torch.long
             )
-        ]
 
-        token_ids = torch.tensor(
-            [self.get_w2i(w) for w in words],
-            dtype=torch.long
-        )
 
-        # BERT inputs
-        padding_mask = (token_ids != self.get_w2i("{pad}")).long()
+            # BERT inputs
+            padding_mask = (token_ids != self.get_w2i("{pad}")).long()
 
-        segment_ids = torch.zeros_like(token_ids)
+            segment_ids = torch.zeros_like(token_ids)
+
+            data={"token_ids": token_ids,
+                  "segment_ids": segment_ids,
+                  "padding_mask": padding_mask
+                  },
 
         text_mod = ModalityData(
-            data={
-                "token_ids": token_ids,
-                "segment_ids": segment_ids,
-                "padding_mask": padding_mask
-            },
+            data=data,
             name="text",
             metadata={"words": words}
         )
