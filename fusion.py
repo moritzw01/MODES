@@ -13,6 +13,27 @@ from mi_estimators import *
 import time
 from pathlib import Path
 from models import CachedEncoder
+from data import DeMuReFusionConfig, DeMureMIFusionConfig, TrainConfig
+
+
+from torch.utils.data import DataLoader
+
+
+
+
+def build_model(config: DeMuReFusionConfig, num_train_samples: int ):
+
+    if isinstance(config, DeMureMIFusionConfig):
+        return DeMuReFusionMI(config, num_train_samples)
+
+    elif isinstance(config, DeMuReFusionConfig):
+        return DeMuReFusion(config, num_train_samples)
+
+    else:
+        raise TypeError(
+            f"Unsupported config type: {type(config).__name__}"
+        ) 
+
 
 class DeMuReFusion():
     """
@@ -36,44 +57,115 @@ class DeMuReFusion():
         mask (bool): If ture, the framwork uses a trainable masks to learn the optimal size of the latent space.
         beta (float): A hyperparameter for l1 regularization of the masks.
     """
-    def __init__(self, encoders, decoders, num_train_samples, z_sizes, shared_size,
-                 modality_names, modality_shapes, ckpt_path, gamma=1, mask=False, beta:int=1, representation_fns=None):
-        
-        super(DeMuReFusion, self).__init__()
-        self.mask = mask
-        self.z_sizes = z_sizes
-        self.shared_size = shared_size
-        self.n_train = num_train_samples
-        self.n_modalitites = len(modality_names)
-        self.modality_names = modality_names
-        self.modality_shapes = modality_shapes
-        self.beta = float(beta)
-        self.gamma = float(gamma)
-        self.ckpt_path = Path(ckpt_path)
-        self.representation_fns = representation_fns or {}
-        # Initialize latent representations
-        self.posterior_means = {}
-        for mod, z_size in z_sizes.items():
-            self.posterior_means[mod] = tf.Variable(tf.random.normal((self.n_train,(z_size))))
-        self.shared_post_mean = tf.Variable(tf.random.normal((self.n_train,(shared_size))), trainable=True)
-        # Initialize masks
-        self.shared_mask = LearnableMask(shared_size, init_mask_val=0, 
-                                         initial_temperature=100, final_temperature=0.2)
-        self.modality_masks = {}
-        for modality_name, z_size in self.z_sizes.items():
-            self.modality_masks[modality_name] = LearnableMask(z_size, init_mask_val=0, 
-                                                               initial_temperature=100, final_temperature=0.2)
-        # Initialize pretrained models
-        self.encoders, self.decoders = {}, {}
-        for model_name in modality_names:
-            encoder, decoder = self._add_disentangled_heads(encoders[model_name], decoders[model_name], 
-                                                            modality_shapes[model_name], z_s_size=shared_size, 
-                                                            z_m_size=z_sizes[model_name],
-                                                            representation_fn=representation_fns[model_name],trainable=True)
-            self.encoders[model_name] = encoder
-            self.decoders[model_name] = decoder
+    def __init__(self, config: DeMuReFusionConfig, num_train_samples):
 
-        self.raw_encoder_outputs = {mod: {} for mod,_ in self.encoders.items()}
+        super(DeMuReFusion, self).__init__()
+        
+        self.mask = config.mask
+        self.z_sizes = config.z_sizes
+        self.shared_size = config.shared_size
+
+
+        self.n_train = num_train_samples
+        self.modality_names = config.modality_names
+        self.n_modalitites = len(self.modality_names)
+        self.modality_shapes = config.modality_shapes
+
+        self.beta = config.beta 
+        self.gamma = config.gamma
+        self.ckpt_path = config.ckpt_path
+        self.representation_fns = config.representation_fns 
+
+        self.posterior_means = {}
+        for mod, z_size in self.z_sizes.items():
+            self.posterior_means[mod] = tf.Variable(
+                tf.random.normal((self.n_train, z_size))
+            )
+
+        self.shared_post_mean = tf.Variable(
+            tf.random.normal((self.n_train, self.shared_size)),
+            trainable=True
+        )       
+
+        # Initialize masks
+        self.shared_mask = LearnableMask(
+            self.shared_size,
+            init_mask_val=0,
+            initial_temperature=100,
+            final_temperature=0.2
+        )
+
+        self.modality_masks = {}
+
+        for modality_name, z_size in self.z_sizes.items():
+            self.modality_masks[modality_name] = LearnableMask(
+                z_size,
+                init_mask_val=0,
+                initial_temperature=100,
+                final_temperature=0.2
+            )
+
+        # Initialize pretrained models
+        self.encoders = {}
+        self.decoders = {}
+
+        for modality_name, modality in config.modalities.items():
+
+            encoder, decoder = self._add_disentangled_heads(
+                modality.encoder,
+                modality.decoder,
+                modality.input_shape,
+                z_s_size=self.shared_size,
+                z_m_size=modality.zm_size,
+                representation_fn=modality.representation_fn,
+                trainable=False
+            )
+
+            self.encoders[modality_name] = encoder
+            self.decoders[modality_name] = decoder
+
+        self.raw_encoder_outputs = {
+            mod: {} for mod in self.encoders
+        }
+
+    # def __init__(self, encoders, decoders, num_train_samples, z_sizes, shared_size,
+    #              modality_names, modality_shapes, ckpt_path, gamma=1, mask=False, beta:int=1, representation_fns=None):
+        
+    #     super(DeMuReFusion, self).__init__()
+    #     self.mask = mask
+    #     self.z_sizes = z_sizes
+    #     self.shared_size = shared_size
+    #     self.n_train = num_train_samples
+    #     self.n_modalitites = len(modality_names)
+    #     self.modality_names = modality_names
+    #     self.modality_shapes = modality_shapes
+    #     self.beta = float(beta)
+    #     self.gamma = float(gamma)
+    #     self.ckpt_path = Path(ckpt_path)
+    #     self.representation_fns = representation_fns or {}
+    #     # Initialize latent representations
+    #     self.posterior_means = {}
+    #     for mod, z_size in z_sizes.items():
+    #         self.posterior_means[mod] = tf.Variable(tf.random.normal((self.n_train,(z_size))))
+    #     self.shared_post_mean = tf.Variable(tf.random.normal((self.n_train,(shared_size))), trainable=True)
+    #     # Initialize masks
+    #     self.shared_mask = LearnableMask(shared_size, init_mask_val=0, 
+    #                                      initial_temperature=100, final_temperature=0.2)
+    #     self.modality_masks = {}
+    #     for modality_name, z_size in self.z_sizes.items():
+    #         self.modality_masks[modality_name] = LearnableMask(z_size, init_mask_val=0, 
+    #                                                            initial_temperature=100, final_temperature=0.2)
+    #     # Initialize pretrained models
+    #     self.encoders, self.decoders = {}, {}
+    #     for model_name in modality_names:
+    #         encoder, decoder = self._add_disentangled_heads(encoders[model_name], decoders[model_name], 
+    #                                                         modality_shapes[model_name], z_s_size=shared_size, 
+    #                                                         z_m_size=z_sizes[model_name],
+    #                                                         representation_fn=representation_fns[model_name],trainable=True)
+    #         self.encoders[model_name] = encoder
+    #         self.decoders[model_name] = decoder
+
+    #     self.raw_encoder_outputs = {mod: {} for mod,_ in self.encoders.items()}
 
 
 
@@ -132,88 +224,6 @@ class DeMuReFusion():
         print("All encoder weights successfully loaded.")
 
 
-    def _add_disentangled_block(
-        self,
-        encoder: keras.models.Model,
-        decoder: keras.models.Model,
-        input_size,
-        z_s_size,
-        z_m_size,
-        representation_fn,
-        trainable=False):
-
-        for layer in encoder.layers:
-            layer.trainable = False
-
-        # Create modality-specific inputs
-        inputs = create_encoder_inputs(encoder, input_size)
-
-        # Forward pass
-        x = encoder(inputs, training=False)
-
-        representation = representation_fn(x)
-
-        output1 = keras.layers.Dense(z_m_size, name='modality')(representation)
-        output2 = keras.layers.Dense(z_s_size, name='shared')(representation)
-        # print("Encoder output type:", type(x))
-
-        # if isinstance(x, dict):
-        #     print("Encoder output keys:", x.keys())
-        #     for key, value in x.items():
-        #         print(key, value.shape)
-
-        # elif isinstance(x, (tuple, list)):
-        #     for i, value in enumerate(x):
-        #         print(i, value.shape)
-
-        # else:
-        #     print(x.shape)
-
-        # print(representation)
-        print("outputs processed")
-
-
-        encoder = keras.models.Model(
-            inputs=inputs,
-            outputs=[output1, output2, representation]
-        )
-        
-        # x1 is element of R^(1000 x 256) 
-        # Original decoder
-        base_decoder = decoder
-
-        # Input: concatenated latent representations
-        reps = keras.layers.Input(
-            shape=(z_m_size + z_s_size,),
-            dtype=tf.float32
-        )
-
-        # Fusion projection
-        x1 = keras.layers.Dense(256, name='fusion')(reps)
-
-        # Reconstruction
-        reconst = base_decoder(x1)
-
-        # Complete decoder model
-        decoder = keras.models.Model(
-            inputs=reps,
-            outputs=reconst
-        )
-
-        # Randomize decoder weights
-        # for layer in decoder.layers:
-        #     if hasattr(layer, 'kernel_initializer') and hasattr(layer, 'kernel'):
-        #         layer.kernel.assign(
-        #             layer.kernel_initializer(layer.kernel.shape)
-        #         )
-
-        #     if hasattr(layer, 'bias_initializer') and hasattr(layer, 'bias'):
-        #         layer.bias.assign(
-        #             layer.bias_initializer(layer.bias.shape)
-        #         )
-        
-        return encoder, decoder
-
     def _add_disentangled_heads(
             self,
             encoder: keras.models.Model,
@@ -225,7 +235,7 @@ class DeMuReFusion():
             trainable=False
             ):
         for layer in encoder.layers:
-            layer.trainable = False
+            layer.trainable = trainable
 
         # 1. Eingefrorenes Backbone (Input -> representation)
         inputs = create_encoder_inputs(encoder, input_size)
@@ -304,7 +314,7 @@ class DeMuReFusion():
         print('Percentage of selected features for shared z: ', tf.math.reduce_sum(self.shared_mask.binary_mask)/self.shared_size)
         print(np.array(tf.sigmoid(self.shared_mask.mask_logits)).tolist())
 
-    def load_from_tf_checkpoint(self, iter_round=4):
+    def load_from_tf_checkpoint(self, iter_round=4, enc_extra_training = False):
 
         checkpoint = tf.train.Checkpoint(
             encoders=self.encoders,
@@ -314,15 +324,26 @@ class DeMuReFusion():
             shared_mask=self.shared_mask,
             modality_masks=self.modality_masks
         )
-
-        path = self.ckpt_path / f"fusion_checkpoint_iter{iter_round}"
+        if enc_extra_training: 
+            path = self.ckpt_path / f"fusion_checkpoint_iter{iter_round}_extra_enc_training"
+        else: 
+            path = self.ckpt_path / f"fusion_checkpoint_iter{iter_round}"
 
         status = checkpoint.read(str(path))
         status.assert_consumed()
 
         print(f"Checkpoint restored: {path}")
     
-    def train(self, trainloader, lr_enc=0.001, lr_dec=0.001, epochs_enc=20, epochs_dec=20, iteration_count=30, temp_annealing='exponential', no_mask_epochs=None, extra_encoder_training=None):
+    def train(self, trainloader:DataLoader, config: TrainConfig):
+        lr_enc=config.lr_enc
+        lr_dec=config.lr_dec
+        epochs_enc=config.epochs_enc
+        epochs_dec=config.epochs_dec
+        iteration_count=config.iteration_count
+        temp_annealing= config.temp_annealing_type
+        no_mask_epochs=config.no_mask_epochs
+        extra_encoder_training=config.extra_encoder_training
+
         dec_loss, enc_loss, shared_loss, m_loss = [], [], [], []
         shared_mask = []
         modality_specific_masks = {mod: [] for mod in self.modality_names}
@@ -404,6 +425,16 @@ class DeMuReFusion():
                         encoder_loss=enc_loss, shared_mask=np.stack(shared_mask),
                         m1_mask= np.stack(modality_specific_masks[self.modality_names[0]]),
                         m2_mask= np.stack(modality_specific_masks[self.modality_names[1]])) 
+            checkpoint = tf.train.Checkpoint(
+                            encoders=self.encoders,
+                            decoders=self.decoders,
+                            shared_post_mean=self.shared_post_mean,
+                            posterior_means=self.posterior_means,
+                            shared_mask=self.shared_mask,
+                            modality_masks=self.modality_masks
+                        )
+            
+            checkpoint.write(str(self.ckpt_path / f"fusion_checkpoint_iter{iter_round}_extra_enc_training"))
         return dec_loss, enc_loss, shared_loss, m_loss
     
     def _anneal_temperature(self, modality_name, annealing_strategy, iter_round, n_rounds):

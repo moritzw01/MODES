@@ -13,6 +13,11 @@ from torchvision import transforms
 from torch.utils.data import Dataset 
 import keras
 import keras_hub
+from pathlib import Path
+
+from utils import to_torch_cpu
+
+from torch.utils.data import DataLoader
 
 class OrderedCounter(Counter, OrderedDict):
     """Counter that remembers the order of elements encountered."""
@@ -110,6 +115,7 @@ class Multimodal3DIdent(Dataset):
                 "all_minilm_l6_v2_en", 
                 sequence_length=64     
             )
+
             self.id2tokens = self._tokenize_bert()
             self.num_samples = len(self.id2tokens)
         else: 
@@ -162,11 +168,10 @@ class Multimodal3DIdent(Dataset):
             chunk = lines[start : start + chunk_size]
             encoded = self.preprocessor(chunk)
 
-            tok = torch.as_tensor(encoded["token_ids"], dtype=torch.int32).cpu()
-            seg = torch.as_tensor(encoded["segment_ids"], dtype=torch.int32).cpu()
-            mask = torch.as_tensor(encoded["padding_mask"], dtype=torch.bool).cpu()
+            tok = to_torch_cpu(encoded["token_ids"])
+            seg = to_torch_cpu(encoded["segment_ids"])
+            mask = to_torch_cpu(encoded["padding_mask"])
 
-            # Zurück ins id2tokens-Dictionary aufteilen (jede Zeile hat jetzt garantiert 1D-Shape)
             for offset in range(len(chunk)):
                 id2tokens[start + offset] = {
                     "token_ids": tok[offset],
@@ -406,7 +411,7 @@ class Modality:
     encoder: keras.Model
     decoder: keras.Model
     zm_size: int
-    input_shape: dict | tuple
+    input_shape: dict | tuple 
     representation_fn: callable = None
 
     def __post_init__(self):
@@ -423,9 +428,13 @@ class Modality:
 
 @dataclass
 class DeMuReFusionConfig:
-    modalities: Dict[str, Modality] = field(default_factory=dict)
+    mask: bool
+    beta: float 
+    gamma: float 
+    ckpt_path: Path
+    modalities: Dict[ModalityType, Modality] = field(default_factory=dict)
     shared_size: int = 128
-    num_train_samples: int = 0
+    
     
     @property
     def modality_names(self) -> list[str]:
@@ -453,6 +462,30 @@ class DeMuReFusionConfig:
             name: modality.representation_fn
             for name, modality in self.modalities.items()
         }
+
+@dataclass
+class DeMureMIFusionConfig(DeMuReFusionConfig): 
+    mi_lr: float = 1e-4
+    mi_num_iter:float = 5
+    l1: float | None  = 0.1
+    l2: float | None = 0.1
+
+@dataclass
+class TrainConfig:
+
+    batch_size: int
+    
+    epochs_enc: int = 10
+    epochs_dec: int = 10
+
+    lr_enc: float = 1e-3
+    lr_dec: float = 1e-3
+
+    iteration_count: int = 5
+    extra_encoder_training: int = 3
+    no_mask_epochs: int = 2
+    temp_annealing_type = 'exponential'
+
     
 
 class MultimodalUKBDataset(Dataset):
@@ -480,3 +513,40 @@ class MultimodalUKBDataset(Dataset):
     #                 sample = t1_mni_slices_128_160.normalize(t1_mni_slices_128_160.tensor_from_file(t1_mni_slices_128_160, hd5))
     #         samples[modal_name] = (torch.Tensor(sample))
     #     return samples, int(sample_id)
+
+
+
+
+
+def load_data(sample_list, data_paths, n_train=None, test_ratio=0.01, data='UKB', get_trainset=False):
+    if data=='UKB':
+        ecg_pheno = ['PQInterval', 'QTInterval','QTCInterval','QRSDuration','RRInterval']
+        mri_pheno = ['LA_2Ch_vol_max', 'LA_2Ch_vol_min', 'LA_4Ch_vol_max', 'LA_4Ch_vol_min', 'LVEDV', 'LVEF',
+                    'LVESV', 'LVM', 'LVSV', 'RVEDV', 'RVEF', 'RVESV', 'RVSV']
+        phenotype_df = pd.read_csv("/home/sana/tensors_all_union.csv")[ecg_pheno+mri_pheno+['fpath']]
+        phenotype_df.dropna(inplace=True)
+        phenotype_df['fpath'] = phenotype_df['fpath'].astype(str) + '.hd5'
+        eval_ids = phenotype_df['fpath']  # Patient ids for which we have phenotype labels
+
+        labeled_samples = list(set(sample_list) & set(eval_ids))
+        unlabeled_samples = list(set(sample_list) - set(eval_ids))
+        if n_train is None:
+            n_train = len(unlabeled_samples)
+        n_test = int(test_ratio*len(labeled_samples))
+        
+        train_list = unlabeled_samples[:int(n_train)]
+        test_list = labeled_samples[:int(n_test)]
+        valid_list = labeled_samples[int(n_test):]
+
+        trainset = MultimodalUKBDataset(data_paths, train_list)
+        validset = MultimodalUKBDataset(data_paths, valid_list)
+        testset = MultimodalUKBDataset(data_paths, test_list)
+
+        train_loader = DataLoader(trainset, batch_size=64, shuffle=False, drop_last=False)
+        valid_loader = DataLoader(validset, batch_size=64, shuffle=False, drop_last=False)
+        test_loader = DataLoader(testset, batch_size=64, shuffle=False, drop_last=False)
+        print("Trainloader length: ", len(trainset), len(validset), len(testset))
+        if get_trainset:
+            return train_loader, valid_loader, test_loader, (train_list, valid_list, test_list), trainset
+        else:
+            return train_loader, valid_loader, test_loader, (train_list, valid_list, test_list)

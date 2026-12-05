@@ -28,9 +28,30 @@ from sklearn.model_selection import KFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from data import Multimodal3DIdent, MultimodalUKBDataset, MultiModalSample
-
+from pathlib import Path
 import numpy as np
+
+import keras 
+
+def to_torch_cpu(x):
+    # 
+    if isinstance(x, torch.Tensor):
+        return x.detach().cpu()
+    # convert tf tensor in torch tensor on cpu 
+    return torch.from_numpy(keras.ops.convert_to_numpy(x)).cpu()
+
+
+def plot_losses(experiment_path: Path, modality_loss, shared_loss, enc_loss): 
+    _, axs = plt.subplots(1,3, figsize=(12, 4))
+    axs[0].plot(modality_loss)
+    axs[0].set_title("modality-specific training loss")
+    axs[1].plot(shared_loss)
+    axs[1].set_title("shared training loss")
+    axs[2].plot(enc_loss)
+    axs[2].set_title("Encoder training loss")
+    plt.tight_layout()
+    plt.savefig(experiment_path / "plots" / "train_curves.pdf")
+
 
 
 def collate_multimodal_fn(batch):
@@ -120,38 +141,6 @@ def load_pretrained_hub_models(encoder_preset_1,
     return encoder1, encoder2
 
 
-def load_data(sample_list, data_paths, n_train=None, test_ratio=0.01, data='UKB', get_trainset=False):
-    if data=='UKB':
-        ecg_pheno = ['PQInterval', 'QTInterval','QTCInterval','QRSDuration','RRInterval']
-        mri_pheno = ['LA_2Ch_vol_max', 'LA_2Ch_vol_min', 'LA_4Ch_vol_max', 'LA_4Ch_vol_min', 'LVEDV', 'LVEF',
-                    'LVESV', 'LVM', 'LVSV', 'RVEDV', 'RVEF', 'RVESV', 'RVSV']
-        phenotype_df = pd.read_csv("/home/sana/tensors_all_union.csv")[ecg_pheno+mri_pheno+['fpath']]
-        phenotype_df.dropna(inplace=True)
-        phenotype_df['fpath'] = phenotype_df['fpath'].astype(str) + '.hd5'
-        eval_ids = phenotype_df['fpath']  # Patient ids for which we have phenotype labels
-
-        labeled_samples = list(set(sample_list) & set(eval_ids))
-        unlabeled_samples = list(set(sample_list) - set(eval_ids))
-        if n_train is None:
-            n_train = len(unlabeled_samples)
-        n_test = int(test_ratio*len(labeled_samples))
-        
-        train_list = unlabeled_samples[:int(n_train)]
-        test_list = labeled_samples[:int(n_test)]
-        valid_list = labeled_samples[int(n_test):]
-
-        trainset = MultimodalUKBDataset(data_paths, train_list)
-        validset = MultimodalUKBDataset(data_paths, valid_list)
-        testset = MultimodalUKBDataset(data_paths, test_list)
-
-        train_loader = DataLoader(trainset, batch_size=64, shuffle=False, drop_last=False)
-        valid_loader = DataLoader(validset, batch_size=64, shuffle=False, drop_last=False)
-        test_loader = DataLoader(testset, batch_size=64, shuffle=False, drop_last=False)
-        print("Trainloader length: ", len(trainset), len(validset), len(testset))
-        if get_trainset:
-            return train_loader, valid_loader, test_loader, (train_list, valid_list, test_list), trainset
-        else:
-            return train_loader, valid_loader, test_loader, (train_list, valid_list, test_list)
 
 
 def get_paired_id_list(data_paths, from_file=False, file_name="data_list.pkl"):
