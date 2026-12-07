@@ -7,7 +7,8 @@
         "shared_size": 400
     },
     "train": {
-        "batch_size": 2,
+        "batch_size": 32,
+        "experiment_path": "/Users/moritz/Documents/VsCodeWorkspace/Python/MODES/MODES/exp",
         "epochs_enc": 10,
         "epochs_dec": 10,
         "lr_enc": 0.001,

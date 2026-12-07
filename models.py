@@ -165,11 +165,9 @@ class CachedEncoder(keras.Model):
             missing_inputs = tf.nest.map_structure(lambda x: tf.gather(x, missing_pos), inputs)
             computed = self.backbone(missing_inputs, training=False)
 
-            with tf.device('/CPU:0'):
-                for pos, sample_id, rep in zip(missing_pos, missing_ids, computed):
-                    rep_cpu = tf.identity(rep)
-                    self.cache[sample_id] = rep_cpu
-                    reps[pos] = rep_cpu
+            for pos, sample_id, rep in zip(missing_pos, missing_ids, computed):
+                self.cache[sample_id] = rep
+                reps[pos] = rep
 
         return tf.stack(reps, axis=0)
 

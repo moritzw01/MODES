@@ -5,7 +5,7 @@ import os
 import numpy as np
 import argparse
 import os
-os.environ["KERAS_BACKEND"] = "tensorflow"
+os.environ["KERAS_BACKEND"] = "torch"
 import tensorflow as tf
 import json
 import keras 
@@ -15,7 +15,7 @@ import random
 import seaborn as sns
 sns.set_theme
 
-from fusion import DeMuReFusion, DeMuReFusionMI, build_model
+from fusion import DeMuReFusion, DeMuReFusionMI, build_model, BetaWarmUpScheduler
 from utils import collate_multimodal_fn, load_pretrained_hub_models, get_dataloader_input_size, plot_losses, make_exp_path
 
 tf.keras.callbacks.TerminateOnNaN()
@@ -48,8 +48,8 @@ from evaluation import run_eval_to_csv_and_plot
 from torch.utils.data import DataLoader
 
 parser = argparse.ArgumentParser(description='DeMuRe Fusion')
-parser.add_argument('--data_dir', default="/home/apxye/multimodal/ID3/m3di")
-parser.add_argument('--config_path')
+parser.add_argument('--data_dir', default="/Users/moritz/Downloads/m3di")
+parser.add_argument('--config_path', default="/Users/moritz/Documents/VsCodeWorkspace/Python/MODES/MODES/checkpoints/experiment_config.json")
 
 
 def main():
@@ -107,7 +107,7 @@ def main():
     }
 
     fusion_config,_ = load_configs(config_path, modalities)
-
+    fusion_config.ckpt_path = experiment_path / "checkpoints"
     experiment_path = make_exp_path(experiment_path)
 
     run(fusion_config,
@@ -117,7 +117,10 @@ def main():
         valid_loader, 
         test_loader
         )
+
+def build_scheduler(train_config: TrainConfig, fusion_config: DeMureMIFusionConfig) -> BetaWarmUpScheduler: 
     
+    sched = BetaWarmUpScheduler(train_config, fusion_config)
 
 def run(fusion_config: DeMuReFusionConfig,
         train_config: TrainConfig,
@@ -130,7 +133,6 @@ def run(fusion_config: DeMuReFusionConfig,
     print("build model", flush=True)
     print(fusion_config.modalities, type(fusion_config.modalities))
     model = build_model(fusion_config, len(train_loader.dataset))
-
     dec_loss, enc_loss, shared_loss, modality_loss = model.train(train_loader, train_config)
 
     plot_losses(out_path=experiment_path / "plots",

@@ -52,6 +52,9 @@ def plot_losses(out_path: Path, modality_loss, shared_loss, enc_loss):
 
 
 def collate_multimodal_fn(batch):
+    """
+    collate a batch that is returned as a dict of torch tensors on the cpu 
+    """
 
     collated_data = {}
     

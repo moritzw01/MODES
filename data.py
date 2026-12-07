@@ -474,12 +474,20 @@ class DeMuReFusionConfig(BaseModel):
             for name, modality in self.modalities.items()
         }
 
+class WarmUpType(Enum): 
+    LINEAR_BURN = "linear_burn"
 
-class DeMureMIFusionConfig(DeMuReFusionConfig): 
+
+class DeMuReMIFusionConfig(DeMuReFusionConfig): 
+    
+    warmup_type: WarmUpType
+
     mi_lr: float = 1e-4
     mi_num_iter:float = 5
     l1: float | None  = 0.1
     l2: float | None = 0.1
+    
+    burn_duration: float | None = None
 
 class TrainConfig(BaseModel):
 
@@ -498,8 +506,9 @@ class TrainConfig(BaseModel):
     temp_annealing_type: str = "exponential"
 
 
+
 class ExperimentConfig(BaseModel):
-    fusion: DeMuReFusionConfig | DeMureMIFusionConfig
+    fusion: DeMuReFusionConfig | DeMuReMIFusionConfig
     train: TrainConfig
 
 
