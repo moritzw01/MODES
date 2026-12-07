@@ -17,7 +17,10 @@ from pathlib import Path
 
 from utils import to_torch_cpu
 
-from torch.utils.data import DataLoader
+from typing import Union, Annotated
+
+from pydantic import TypeAdapter, Field, SkipValidation
+
 
 class OrderedCounter(Counter, OrderedDict):
     """Counter that remembers the order of elements encountered."""
@@ -426,15 +429,23 @@ class Modality:
                 )
 
 
-@dataclass
-class DeMuReFusionConfig:
+from pydantic import PlainSerializer, BaseModel, ConfigDict
+
+class DeMuReFusionConfig(BaseModel):
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True
+    )
     mask: bool
     beta: float 
     gamma: float 
     ckpt_path: Path
-    modalities: Dict[ModalityType, Modality] = field(default_factory=dict)
+    modalities: Dict[ModalityType, Modality] = Field(
+        default_factory=dict,
+        exclude=True
+    )
+
+    #modalities: Dict[ModalityType, Modality] = field(default_factory=dict, init=False, repr=False)
     shared_size: int = 128
-    
     
     @property
     def modality_names(self) -> list[str]:
@@ -463,17 +474,17 @@ class DeMuReFusionConfig:
             for name, modality in self.modalities.items()
         }
 
-@dataclass
+
 class DeMureMIFusionConfig(DeMuReFusionConfig): 
     mi_lr: float = 1e-4
     mi_num_iter:float = 5
     l1: float | None  = 0.1
     l2: float | None = 0.1
 
-@dataclass
-class TrainConfig:
+class TrainConfig(BaseModel):
 
     batch_size: int
+    experiment_path: Path
     
     epochs_enc: int = 10
     epochs_dec: int = 10
@@ -484,69 +495,39 @@ class TrainConfig:
     iteration_count: int = 5
     extra_encoder_training: int = 3
     no_mask_epochs: int = 2
-    temp_annealing_type = 'exponential'
-
-    
-
-class MultimodalUKBDataset(Dataset):
-    def __init__(self, paths, file_names):
-        self.paths = paths
-        self.file_names = file_names
-
-    def __len__(self):
-        return len(self.file_names)
-    
-    def batch_normalize(self,x, std=1):
-        return std*(x-torch.mean(x))/torch.std(x)
-
-    # def __getitem__(self, idx):
-    #     sample_id = self.file_names[idx].split('.')[0]
-    #     samples = {}
-    #     for modal_name, p in self.paths.items():
-    #         sample_path = os.path.join(p, self.file_names[idx])
-    #         with h5py.File(f'{sample_path}', 'r') as hd5:
-    #             if "ecg" in modal_name:
-    #                 sample = ecg_rest_median_raw_10.normalize(ecg_rest_median_raw_10.tensor_from_file(ecg_rest_median_raw_10, hd5))
-    #             elif "lax" in modal_name:
-    #                 sample = lax_4ch_heart_center.normalize(lax_4ch_heart_center.tensor_from_file(lax_4ch_heart_center, hd5))
-    #             elif "axial" in modal_name:
-    #                 sample = t1_mni_slices_128_160.normalize(t1_mni_slices_128_160.tensor_from_file(t1_mni_slices_128_160, hd5))
-    #         samples[modal_name] = (torch.Tensor(sample))
-    #     return samples, int(sample_id)
+    temp_annealing_type: str = "exponential"
 
 
+class ExperimentConfig(BaseModel):
+    fusion: DeMuReFusionConfig | DeMureMIFusionConfig
+    train: TrainConfig
 
 
+from pydantic import ConfigDict
 
-def load_data(sample_list, data_paths, n_train=None, test_ratio=0.01, data='UKB', get_trainset=False):
-    if data=='UKB':
-        ecg_pheno = ['PQInterval', 'QTInterval','QTCInterval','QRSDuration','RRInterval']
-        mri_pheno = ['LA_2Ch_vol_max', 'LA_2Ch_vol_min', 'LA_4Ch_vol_max', 'LA_4Ch_vol_min', 'LVEDV', 'LVEF',
-                    'LVESV', 'LVM', 'LVSV', 'RVEDV', 'RVEF', 'RVESV', 'RVSV']
-        phenotype_df = pd.read_csv("/home/sana/tensors_all_union.csv")[ecg_pheno+mri_pheno+['fpath']]
-        phenotype_df.dropna(inplace=True)
-        phenotype_df['fpath'] = phenotype_df['fpath'].astype(str) + '.hd5'
-        eval_ids = phenotype_df['fpath']  # Patient ids for which we have phenotype labels
 
-        labeled_samples = list(set(sample_list) & set(eval_ids))
-        unlabeled_samples = list(set(sample_list) - set(eval_ids))
-        if n_train is None:
-            n_train = len(unlabeled_samples)
-        n_test = int(test_ratio*len(labeled_samples))
-        
-        train_list = unlabeled_samples[:int(n_train)]
-        test_list = labeled_samples[:int(n_test)]
-        valid_list = labeled_samples[int(n_test):]
+def load_configs(config_path: Path, modalities: dict):
 
-        trainset = MultimodalUKBDataset(data_paths, train_list)
-        validset = MultimodalUKBDataset(data_paths, valid_list)
-        testset = MultimodalUKBDataset(data_paths, test_list)
+    fusion_adapter = TypeAdapter(ExperimentConfig)
 
-        train_loader = DataLoader(trainset, batch_size=64, shuffle=False, drop_last=False)
-        valid_loader = DataLoader(validset, batch_size=64, shuffle=False, drop_last=False)
-        test_loader = DataLoader(testset, batch_size=64, shuffle=False, drop_last=False)
-        print("Trainloader length: ", len(trainset), len(validset), len(testset))
-        if get_trainset:
-            return train_loader, valid_loader, test_loader, (train_list, valid_list, test_list), trainset
-        else:
-            return train_loader, valid_loader, test_loader, (train_list, valid_list, test_list)
+    raw_json = Path(config_path).read_text(encoding="utf-8")
+    loaded_config = fusion_adapter.validate_json(raw_json)
+
+    loaded_config.fusion.modalities = modalities
+
+    return loaded_config.fusion, loaded_config.train
+
+def load_train_config(config_path: Path): 
+    fusion_adapter = TypeAdapter(ExperimentConfig)
+    raw_json = Path(config_path).read_text(encoding="utf-8")
+    loaded_config = fusion_adapter.validate_json(raw_json)
+    return loaded_config.train
+
+
+def save_configs(train_config: TrainConfig, fusion_config: DeMuReFusionConfig, save_dir:Path): 
+    exp_config = ExperimentConfig(fusion=fusion_config, train=train_config)
+    exp_adapter = TypeAdapter(
+        ExperimentConfig
+    )
+    save_path = save_dir / "experiment_config.json"
+    save_path.write_bytes(exp_adapter.dump_json(exp_config, indent=4))

@@ -16,13 +16,14 @@ import seaborn as sns
 sns.set_theme
 
 from fusion import DeMuReFusion, DeMuReFusionMI, build_model
-from utils import collate_multimodal_fn, load_pretrained_hub_models, get_dataloader_input_size, plot_losses
+from utils import collate_multimodal_fn, load_pretrained_hub_models, get_dataloader_input_size, plot_losses, make_exp_path
 
 tf.keras.callbacks.TerminateOnNaN()
 tf.config.list_physical_devices('GPU')
 
 import pandas as pd 
 
+import pickle
 
 import keras_hub
 
@@ -39,7 +40,7 @@ from models import (BERTDecoder,
                     BERTEmbeddingDecoder,
                     DINOv2EmbeddingDecoder
 )
-from data import Multimodal3DIdent, Modality, DeMuReFusionConfig, DeMureMIFusionConfig, TrainConfig, ModalityType
+from data import Multimodal3DIdent, Modality, DeMuReFusionConfig, DeMureMIFusionConfig, TrainConfig, ModalityType, load_configs, save_configs, load_train_config
 from evaluation import run_eval_to_csv_and_plot
 
 
@@ -47,24 +48,14 @@ from evaluation import run_eval_to_csv_and_plot
 from torch.utils.data import DataLoader
 
 parser = argparse.ArgumentParser(description='DeMuRe Fusion')
-parser.add_argument('--log_path', default='/home/apxye/multimodal/ID3/logs/out.txt')
-parser.add_argument('--plot_path', default='/home/apxye/multimodal/ID3/plots')
-parser.add_argument('--ckpt_path', default='/home/apxye/multimodal/ID3/checkpoints')
-parser.add_argument('--data_dir', default="/Users/moritz/Downloads/m3di")
-parser.add_argument('--zm_size', default=400, type=int)
-parser.add_argument('--zs_size', default=600, type=int)
-parser.add_argument('--beta', default=1e-6)
-parser.add_argument('--gamma', default=1)
-parser.add_argument('--n_samples', default=1000, type=int)
-parser.add_argument('--n_epochs', default=10, type=int)
-parser.add_argument('--iter_count', default=10, type=int)
-parser.add_argument('--modality_names', nargs='+', default=['M1', 'M2'])
-parser.add_argument('--model', default='default')
+parser.add_argument('--data_dir', default="/home/apxye/multimodal/ID3/m3di")
+parser.add_argument('--config_path')
 
 
 def main():
     args = parser.parse_args()
-
+    data_dir = Path(args.data_dir)
+    config_path = Path(args.config_path)
     print("load encoder")
     encoder_1, encoder_2 = load_pretrained_hub_models(
         "dinov2_base",
@@ -74,22 +65,25 @@ def main():
     print("load decoder")
     decoder_1, decoder_2 = DINOv2EmbeddingDecoder(), BERTEmbeddingDecoder()
 
-    batch_size = 2
-
+    
+    train_config = load_train_config(config_path)
+    batch_size = train_config.batch_size
+    experiment_path = train_config.experiment_path
     # Load data
     print("load data")
-    data_dir = Path("/Users/moritz/Downloads/m3di")
     print(data_dir) 
-    #trainset = Multimodal3DIdent(data_dir, mode="train", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
+
+    trainset = Multimodal3DIdent(data_dir, mode="train", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
     valset = Multimodal3DIdent(data_dir, mode="val", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
     testset = Multimodal3DIdent(data_dir, mode="test", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
-    #train_loader = DataLoader(trainset, batch_size=batch_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
+    train_loader = DataLoader(trainset, batch_size=batch_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
     valid_loader = DataLoader(valset, batch_size=batch_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
     test_loader = DataLoader(testset, batch_size=batch_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
-    train_loader = valid_loader
+    
     input_dims = get_dataloader_input_size(train_loader)
     print(input_dims)
-    # Train the dissentangler 
+
+
     m1 = Modality(
         name=ModalityType.IMAGE.value,
         encoder=encoder_1,
@@ -98,37 +92,24 @@ def main():
         input_shape=input_dims[ModalityType.IMAGE.value],
         representation_fn=dino_cls
     )
-
+    
     m2 = Modality(
-        name=ModalityType.IMAGE.value,
+        name=ModalityType.TEXT.value,
         encoder=encoder_2,
         decoder=decoder_2,
         zm_size=600,
         input_shape=input_dims[ModalityType.TEXT.value],
         representation_fn=bert_pooled
     )
-    experiment_path = Path("")
-    experiment_path.mkdir(parents=True, exist_ok=True)
-    chck = experiment_path / "checkpoints"
-    plots = experiment_path / "plots"
-    logs = experiment_path / "logs"
-    logs.mkdir(parents=True, exist_ok=True)
-    chck.mkdir(parents=True, exist_ok=True)
-    plots.mkdir(parents=True, exist_ok=True)
-    fusion_config = DeMuReFusionConfig(
-        modalities = {
-                ModalityType.IMAGE.value: m1,
-                ModalityType.TEXT.value: m2
-        },
-        shared_size=400, 
-        mask=True, 
-        beta=1, 
-        gamma=1, 
-        ckpt_path= experiment_path / "checkpoints"
-    )
-    train_config = TrainConfig(
-        batch_size=batch_size
-    )
+    modalities = {
+            ModalityType.IMAGE.value: m1,
+            ModalityType.TEXT.value: m2
+    }
+
+    fusion_config,_ = load_configs(config_path, modalities)
+
+    experiment_path = make_exp_path(experiment_path)
+
     run(fusion_config,
         train_config,
         experiment_path,
@@ -147,11 +128,12 @@ def run(fusion_config: DeMuReFusionConfig,
 
     
     print("build model", flush=True)
+    print(fusion_config.modalities, type(fusion_config.modalities))
     model = build_model(fusion_config, len(train_loader.dataset))
 
     dec_loss, enc_loss, shared_loss, modality_loss = model.train(train_loader, train_config)
 
-    plot_losses(experiment_path=experiment_path,
+    plot_losses(out_path=experiment_path / "plots",
                 modality_loss=modality_loss, 
                 shared_loss=shared_loss,
                 enc_loss=enc_loss)
@@ -160,24 +142,30 @@ def run(fusion_config: DeMuReFusionConfig,
 
     # dict with modality specific representations z_m, z_s per sample 
     # z_s = outputs[modality][idx][shared] as numpy array 
-    print("get train outputs")
+    print("get train outputs and save to disk")
     train_outputs = model.get_encoder_outputs(train_loader)
-    print("get test outputs")
-    test_outputs = model.get_encoder_outputs(test_loader)
-    
-    df_results = run_eval_to_csv_and_plot(
-                train_outputs=train_outputs,
-                test_outputs=test_outputs,
-                train_loader=train_loader,
-                test_loader=test_loader,
-                factors=["object_shape", "text_phrasing", "spotlight_pos"],
-                csv_path=str(experiment_path / "plots" / "disentanglement_results.csv"),
-                plot_path=str(experiment_path / "plots" / "disentanglement_plot.png")
-            )
-    
-    print(df_results.to_string(index=False))
+    with open(experiment_path / "checkpoints" / "train_output_reps.pkl", "wb") as f: 
+        pickle.dump(train_outputs, f)
 
-    return df_results
+    print("get test outputs and save to disk")
+    test_outputs = model.get_encoder_outputs(test_loader)
+    with open(experiment_path / "checkpoints" / "test_output_reps.pkl", "wb") as f: 
+            pickle.dump(test_outputs, f)
+
+
+    # df_results = run_eval_to_csv_and_plot(
+    #             train_outputs=train_outputs,
+    #             test_outputs=test_outputs,
+    #             train_loader=train_loader,
+    #             test_loader=test_loader,
+    #             factors=["object_shape", "text_phrasing", "spotlight_pos"],
+    #             csv_path=str(experiment_path / "plots" / "disentanglement_results.csv"),
+    #             plot_path=str(experiment_path / "plots" / "disentanglement_plot.png")
+    #         )
+    
+    # print(df_results.to_string(index=False))
+
+    # return df_results
 
 
 

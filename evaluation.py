@@ -103,10 +103,10 @@ def adapt_train_test_for_paper_eval(
     return z_combined, y_combined, single_split_indices
 
 
+
 def predict_regression(X_train, X_test, Y_train, Y_test, n_pca= None): 
     r2_test, r2_train = [], []
     predictor = make_pipeline(
-        StandardScaler(with_mean=True),
         Ridge(solver="lsqr", max_iter=250000)
     )
     if n_pca is not None and n_pca < X_train.shape[-1]:
@@ -115,21 +115,23 @@ def predict_regression(X_train, X_test, Y_train, Y_test, n_pca= None):
         X_test = pca.transform(X_test)
 
     predictor.fit(X_train, Y_train)
-    r2_test.append(r2_score(Y_test, predictor.predict(X_test)))
-    r2_train.append(r2_score(Y_train, predictor.predict(X_train)))
-    return [r2_train, r2_test]
 
-def predict_classification(X_train, X_test, Y_train, Y_test, n_pca = None):
+    return predictor.predict_proba(X_test), predictor.predict_proba(X_train)
+    # r2_test.append(r2_score(Y_test, predictor.predict(X_test)))
+    # r2_train.append(r2_score(Y_train, predictor.predict(X_train)))
+    # return [r2_train, r2_test]
+
+def predict_classification(X_train, X_test, Y_train, Y_test, n_pca = None, C=0.01):
     acc_test, acc_train = [], []
     # StandardScaler verhindert ConvergenceWarning beim saga-Solver
     predictor = make_pipeline(
-        StandardScaler(with_mean=True),
         LogisticRegression(
             penalty="elasticnet",
             solver="saga",
             class_weight="balanced",
             l1_ratio=0.5,
-            max_iter=3000
+            max_iter=6000,
+            C=C
         )
     )
 
@@ -139,23 +141,32 @@ def predict_classification(X_train, X_test, Y_train, Y_test, n_pca = None):
         X_test = pca.transform(X_test)
 
     predictor.fit(X_train, Y_train)
-    acc_test.append(accuracy_score(Y_test, predictor.predict(X_test)))
-    acc_train.append(accuracy_score(Y_train, predictor.predict(X_train)))  
+    return predictor.predict_proba(X_test), predictor.predict_proba(X_train)
 
-    pred_test = predictor.predict(X_test)
+    # acc_test.append(accuracy_score(Y_test, predictor.predict(X_test)))
+    # acc_train.append(accuracy_score(Y_train, predictor.predict(X_train)))  
 
-    print(confusion_matrix(Y_test, pred_test), flush=True)
-    print(classification_report(Y_test, pred_test),  flush=True)
-    return [acc_train, acc_test]
+    # pred_test = predictor.predict(X_test)
 
-def phenotype_predictor(X_train, X_test, Y_train, Y_test, phenotypes, regression_phenos=("spotlight_pos",), mask=None, n_pca=None): 
+    # print(confusion_matrix(Y_test, pred_test), flush=True)
+    # print(classification_report(Y_test, pred_test),  flush=True)
+    # return [acc_train, acc_test]
+
+def compute_metrics(Y, Y_pred, is_regression): 
+    if is_regression: 
+        return r2_score(Y, Y_pred)
+    else: 
+        return accuracy_score(Y, Y_pred)
+
+
+def phenotype_predictor(X_train, X_test, Y_train, Y_test, phenotypes, regression_phenos=("spotlight_pos",), C = 0.01, mask=None, n_pca=None): 
     phenotypes_scores = {}
     if mask is not None:
         if tf.reduce_sum(mask) == 0:
             for pheno in phenotypes:
                 phenotypes_scores[pheno] = [[0.0], [0.0]]
             return phenotypes_scores
-        X_test = np.take(X_test, np.argwhere(mask == 1)[:, 0], axis=1)
+        Y_test = np.take(X_test, np.argwhere(mask == 1)[:, 0], axis=1)
         X_train = np.take(X_train, np.argwhere(mask == 1)[:, 0], axis=1)
 
     for pheno in phenotypes:
@@ -167,79 +178,88 @@ def phenotype_predictor(X_train, X_test, Y_train, Y_test, phenotypes, regression
             continue
         
         if is_regression: 
-            phenotypes_scores[pheno] = predict_regression(X_train, X_test, Y_train, Y_test, n_pca=n_pca)
-        else: 
-            phenotypes_scores[pheno] = predict_classification(X_train, X_test, Y_train, Y_test, n_pca=n_pca)
+            y_test_pred, y_train_pred = predict_regression(X_train, X_test, Y_train, Y_test, n_pca=n_pca)
+            phenotypes_scores[pheno] = (compute_metrics(Y_test, y_test_pred, is_regression),
+                                        compute_metrics(Y_train, y_train_pred, is_regression)
+                                        )
+        else:
+            y_test_pred, y_train_pred = predict_classification(X_train, X_test, Y_train, Y_test, n_pca=n_pca, C=C)
+            phenotypes_scores[pheno] = (compute_metrics(Y_test, y_test_pred, is_regression),
+                                        compute_metrics(Y_train, y_train_pred, is_regression)
+                                        )
         
         print(f"predicted {pheno}: {time.perf_counter() - start:.2f}s, {phenotypes_scores[pheno]}", flush=True)
 
     return phenotypes_scores
 
-        
+
+
     
-def phenotype_predictor_lf(
-    z_train_1, y_train_1, z_train_2, y_train_2, phenotypes, kfold_indices,
-    regression_phenos=("spotlight_pos",)
-):
-    phenotypes_scores = {}
-    for pheno in phenotypes:
-        n_classes = len(np.unique(y_train_1[pheno].to_numpy()))
-        is_regression = pheno in regression_phenos
+# def phenotype_predictor_lf(
+#     X_train_1, Y_train_1, X_train_2, Y_train_2, phenotypes,
+#     regression_phenos=("spotlight_pos",)
+# ):
+#     phenotypes_scores = {}
+#     for pheno in phenotypes:
+#         n_classes = len(np.unique(Y_train_1[pheno].to_numpy()))
+#         is_regression = pheno in regression_phenos
 
-        # --- Zweig A: Regression (spotlight_position) ---
-        if is_regression:
-            r2_test, r2_train = [], []
-            for (train_index, test_index) in kfold_indices:
-                predictor_1 = make_pipeline(StandardScaler(), Ridge(solver="lsqr", max_iter=250000))
-                predictor_2 = make_pipeline(StandardScaler(), Ridge(solver="lsqr", max_iter=250000))
-                predictor_1.fit(z_train_1[train_index], y_train_1[pheno].to_numpy()[train_index])
-                predictor_2.fit(z_train_2[train_index], y_train_2[pheno].to_numpy()[train_index])
+#         # --- Zweig A: Regression (spotlight_position) ---
+#         if is_regression:
 
-                z_pred_train = (predictor_1.predict(z_train_1[train_index]) + predictor_2.predict(z_train_2[train_index])) / 2
-                z_pred = (predictor_1.predict(z_train_1[test_index]) + predictor_2.predict(z_train_2[test_index])) / 2
+#             Y_pred_1 = predict_regression(X_train_1, )
+#             r2_test, r2_train = [], []
+#             for (train_index, test_index) in kfold_indices:
+#                 predictor_1 = make_pipeline(StandardScaler(), Ridge(solver="lsqr", max_iter=250000))
+#                 predictor_2 = make_pipeline(StandardScaler(), Ridge(solver="lsqr", max_iter=250000))
+#                 predictor_1.fit(z_train_1[train_index], y_train_1[pheno].to_numpy()[train_index])
+#                 predictor_2.fit(z_train_2[train_index], y_train_2[pheno].to_numpy()[train_index])
 
-                r2_test.append(r2_score(y_train_1[pheno].to_numpy()[test_index], z_pred))
-                r2_train.append(r2_score(y_train_1[pheno].to_numpy()[train_index], z_pred_train))
-            phenotypes_scores[pheno] = [r2_train, r2_test]
+#                 z_pred_train = (predictor_1.predict(z_train_1[train_index]) + predictor_2.predict(z_train_2[train_index])) / 2
+#                 z_pred = (predictor_1.predict(z_train_1[test_index]) + predictor_2.predict(z_train_2[test_index])) / 2
 
-        # --- Zweig B: Binäre Klassifikation ---
-        elif n_classes == 2:
-            auc_test, auc_train = [], []
-            for (train_index, test_index) in kfold_indices:
-                predictor_1 = make_pipeline(StandardScaler(), SGDClassifier(loss="log_loss"))
-                predictor_2 = make_pipeline(StandardScaler(), SGDClassifier(loss="log_loss"))
-                predictor_1.fit(z_train_1[train_index], y_train_1[pheno].to_numpy()[train_index])
-                predictor_2.fit(z_train_2[train_index], y_train_2[pheno].to_numpy()[train_index])
+#                 r2_test.append(r2_score(y_train_1[pheno].to_numpy()[test_index], z_pred))
+#                 r2_train.append(r2_score(y_train_1[pheno].to_numpy()[train_index], z_pred_train))
+#             phenotypes_scores[pheno] = [r2_train, r2_test]
 
-                # Wahrscheinlichkeiten der positiven Klasse mitteln für sauberen ROC-AUC
-                z_pred_train = (predictor_1.predict_proba(z_train_1[train_index])[:, 1] + predictor_2.predict_proba(z_train_2[train_index])[:, 1]) / 2
-                z_pred = (predictor_1.predict_proba(z_train_1[test_index])[:, 1] + predictor_2.predict_proba(z_train_2[test_index])[:, 1]) / 2
+#         # --- Zweig B: Binäre Klassifikation ---
+#         elif n_classes == 2:
+#             auc_test, auc_train = [], []
+#             for (train_index, test_index) in kfold_indices:
+#                 predictor_1 = make_pipeline(StandardScaler(), SGDClassifier(loss="log_loss"))
+#                 predictor_2 = make_pipeline(StandardScaler(), SGDClassifier(loss="log_loss"))
+#                 predictor_1.fit(z_train_1[train_index], y_train_1[pheno].to_numpy()[train_index])
+#                 predictor_2.fit(z_train_2[train_index], y_train_2[pheno].to_numpy()[train_index])
 
-                auc_test.append(roc_auc_score(y_train_1[pheno].to_numpy()[test_index], z_pred))
-                auc_train.append(roc_auc_score(y_train_1[pheno].to_numpy()[train_index], z_pred_train))
-            phenotypes_scores[pheno] = [auc_train, auc_test]
+#                 # Wahrscheinlichkeiten der positiven Klasse mitteln für sauberen ROC-AUC
+#                 z_pred_train = (predictor_1.predict_proba(z_train_1[train_index])[:, 1] + predictor_2.predict_proba(z_train_2[train_index])[:, 1]) / 2
+#                 z_pred = (predictor_1.predict_proba(z_train_1[test_index])[:, 1] + predictor_2.predict_proba(z_train_2[test_index])[:, 1]) / 2
 
-        # --- Zweig C: Multiclass Late Fusion (log_loss -> Softmax-Wahrscheinlichkeiten mitteln) ---
-        else:
-            acc_test, acc_train = [], []
-            for (train_index, test_index) in kfold_indices:
-                predictor_1 = make_pipeline(StandardScaler(), SGDClassifier(loss="log_loss"))
-                predictor_2 = make_pipeline(StandardScaler(), SGDClassifier(loss="log_loss"))
-                predictor_1.fit(z_train_1[train_index], y_train_1[pheno].to_numpy()[train_index])
-                predictor_2.fit(z_train_2[train_index], y_train_2[pheno].to_numpy()[train_index])
+#                 auc_test.append(roc_auc_score(y_train_1[pheno].to_numpy()[test_index], z_pred))
+#                 auc_train.append(roc_auc_score(y_train_1[pheno].to_numpy()[train_index], z_pred_train))
+#             phenotypes_scores[pheno] = [auc_train, auc_test]
 
-                probs_train = (predictor_1.predict_proba(z_train_1[train_index]) + predictor_2.predict_proba(z_train_2[train_index])) / 2
-                probs_test = (predictor_1.predict_proba(z_train_1[test_index]) + predictor_2.predict_proba(z_train_2[test_index])) / 2
+#         # --- Zweig C: Multiclass Late Fusion (log_loss -> Softmax-Wahrscheinlichkeiten mitteln) ---
+#         else:
+#             acc_test, acc_train = [], []
+#             for (train_index, test_index) in kfold_indices:
+#                 predictor_1 = make_pipeline(StandardScaler(), SGDClassifier(loss="log_loss"))
+#                 predictor_2 = make_pipeline(StandardScaler(), SGDClassifier(loss="log_loss"))
+#                 predictor_1.fit(z_train_1[train_index], y_train_1[pheno].to_numpy()[train_index])
+#                 predictor_2.fit(z_train_2[train_index], y_train_2[pheno].to_numpy()[train_index])
 
-                classes = predictor_1.classes_
-                y_pred_train = classes[np.argmax(probs_train, axis=1)]
-                y_pred_test = classes[np.argmax(probs_test, axis=1)]
+#                 probs_train = (predictor_1.predict_proba(z_train_1[train_index]) + predictor_2.predict_proba(z_train_2[train_index])) / 2
+#                 probs_test = (predictor_1.predict_proba(z_train_1[test_index]) + predictor_2.predict_proba(z_train_2[test_index])) / 2
 
-                acc_test.append(accuracy_score(y_train_1[pheno].to_numpy()[test_index], y_pred_test))
-                acc_train.append(accuracy_score(y_train_1[pheno].to_numpy()[train_index], y_pred_train))
-            phenotypes_scores[pheno] = [acc_train, acc_test]
+#                 classes = predictor_1.classes_
+#                 y_pred_train = classes[np.argmax(probs_train, axis=1)]
+#                 y_pred_test = classes[np.argmax(probs_test, axis=1)]
 
-    return phenotypes_scores
+#                 acc_test.append(accuracy_score(y_train_1[pheno].to_numpy()[test_index], y_pred_test))
+#                 acc_train.append(accuracy_score(y_train_1[pheno].to_numpy()[train_index], y_pred_train))
+#             phenotypes_scores[pheno] = [acc_train, acc_test]
+
+#     return phenotypes_scores
 
 
 
@@ -316,26 +336,26 @@ def run_eval_to_csv_and_plot(
                 })
 
         # 2. Late Fusion Auswertung (beide Modalitäten gemittelt)
-        if len(modalities) == 2:
-            mod1, mod2 = modalities
-            for rep_type in rep_types:
-                res_lf = phenotype_predictor_lf(
-                    z_train_1=z_all[mod1][rep_type],
-                    y_train_1=y_all,
-                    z_train_2=z_all[mod2][rep_type],
-                    y_train_2=y_all,
-                    phenotypes=[factor],
-                    kfold_indices=split_indices,
-                    regression_phenos=regression_phenos
-                )
-                rows.append({
-                    "Factor": factor,
-                    "Metric": metric_name,
-                    "Source": "late_fusion",
-                    "Representation": rep_type,
-                    "Train_Score": float(np.mean(res_lf[factor][0])),
-                    "Test_Score": float(np.mean(res_lf[factor][1])),
-                })
+        # if len(modalities) == 2:
+        #     mod1, mod2 = modalities
+        #     for rep_type in rep_types:
+        #         res_lf = phenotype_predictor_lf(
+        #             z_train_1=z_all[mod1][rep_type],
+        #             y_train_1=y_all,
+        #             z_train_2=z_all[mod2][rep_type],
+        #             y_train_2=y_all,
+        #             phenotypes=[factor],
+        #             kfold_indices=split_indices,
+        #             regression_phenos=regression_phenos
+        #         )
+        #         rows.append({
+        #             "Factor": factor,
+        #             "Metric": metric_name,
+        #             "Source": "late_fusion",
+        #             "Representation": rep_type,
+        #             "Train_Score": float(np.mean(res_lf[factor][0])),
+        #             "Test_Score": float(np.mean(res_lf[factor][1])),
+        #         })
 
     # DataFrame erstellen und als CSV speichern
     df = pd.DataFrame(rows)
@@ -415,94 +435,4 @@ def run_eval_to_csv_and_plot(
 
     return df
 
-
-
-
-
-# def phenotype_predictor(
-#     z_train, y_train, z_test, y_test, phenotypes, kfold_indices,
-#     regression_phenos=("spotlight_pos",), mask=None, n_pca=None
-# ):
-#     phenotypes_scores = {}
-#     if mask is not None:
-#         if tf.reduce_sum(mask) == 0:
-#             for pheno in phenotypes:
-#                 # Einheitliches Format [[train_scores], [test_scores]]
-#                 phenotypes_scores[pheno] = [[0.0], [0.0]]
-#             return phenotypes_scores
-#         z_test = np.take(z_test, np.argwhere(mask == 1)[:, 0], axis=1)
-#         z_train = np.take(z_train, np.argwhere(mask == 1)[:, 0], axis=1)
-
-#     for pheno in phenotypes:
-#         start = time.perf_counter()
-#         print(f"starting with {pheno}", flush=True)
-#         if n_pca == 0 or z_train.shape[-1] == 0:
-#             phenotypes_scores[pheno] = [[0.0], [0.0]]
-#             continue
-
-#         is_regression = pheno in regression_phenos
-#         print(is_regression, pheno, phenotypes, regression_phenos, flush=True)
-#         # --- Zweig A: Regression (spotlight_position) ---
-#         if is_regression:
-#             r2_test, r2_train = [], []
-#             for (train_index, test_index) in kfold_indices:
-#                 predictor = make_pipeline(
-#                     StandardScaler(with_mean=True),
-#                     Ridge(solver="lsqr", max_iter=250000)
-#                 )
-#                 X_train, X_test = z_train[train_index], z_train[test_index]
-#                 Y_train, Y_test = y_train[pheno].to_numpy()[train_index], y_train[pheno].to_numpy()[test_index]
-
-#                 if n_pca is not None and n_pca < X_train.shape[-1]:
-#                     pca = PCA(n_components=n_pca)
-#                     X_train = pca.fit_transform(X_train)
-#                     X_test = pca.transform(X_test)
-
-#                 predictor.fit(X_train, Y_train)
-#                 r2_test.append(r2_score(Y_test, predictor.predict(X_test)))
-#                 r2_train.append(r2_score(Y_train, predictor.predict(X_train)))
-#             phenotypes_scores[pheno] = [r2_train, r2_test]
-
-#         # --- Zweig B: Klassifikation ---
-#         else:
-#             acc_test, acc_train = [], []
-#             for (train_index, test_index) in kfold_indices:
-#                 # StandardScaler verhindert ConvergenceWarning beim saga-Solver
-#                 predictor = make_pipeline(
-#                     StandardScaler(with_mean=True),
-#                     LogisticRegression(
-#                         penalty="elasticnet",
-#                         solver="saga",
-#                         class_weight="balanced",
-#                         l1_ratio=0.5,
-#                         max_iter=3000
-#                     )
-#                 )
-#                 X_train, X_test = z_train[train_index], z_train[test_index]
-#                 Y_train, Y_test = y_train[pheno].to_numpy()[train_index], y_train[pheno].to_numpy()[test_index]
-
-#                 if n_pca is not None and n_pca < X_train.shape[-1]:
-#                     pca = PCA(n_components=n_pca)
-#                     X_train = pca.fit_transform(X_train)
-#                     X_test = pca.transform(X_test)
-
-#                 predictor.fit(X_train, Y_train)
-#                 acc_test.append(accuracy_score(Y_test, predictor.predict(X_test)))
-#                 acc_train.append(accuracy_score(Y_train, predictor.predict(X_train)))
-
-                               
-
-#                 pred_test = predictor.predict(X_test)
-
-#                 print(confusion_matrix(Y_test, pred_test), flush=True)
-#                 print(classification_report(Y_test, pred_test),  flush=True)
-#             phenotypes_scores[pheno] = [acc_train, acc_test]
-
-
-
-#         print(f"predicted {pheno}: {time.perf_counter() - start:.2f}s, {phenotypes_scores[pheno]}",
-#                         flush=True
-#                     )
-
-#     return phenotypes_scores
 

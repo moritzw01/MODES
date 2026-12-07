@@ -128,47 +128,6 @@ class DeMuReFusion():
             mod: {} for mod in self.encoders
         }
 
-    # def __init__(self, encoders, decoders, num_train_samples, z_sizes, shared_size,
-    #              modality_names, modality_shapes, ckpt_path, gamma=1, mask=False, beta:int=1, representation_fns=None):
-        
-    #     super(DeMuReFusion, self).__init__()
-    #     self.mask = mask
-    #     self.z_sizes = z_sizes
-    #     self.shared_size = shared_size
-    #     self.n_train = num_train_samples
-    #     self.n_modalitites = len(modality_names)
-    #     self.modality_names = modality_names
-    #     self.modality_shapes = modality_shapes
-    #     self.beta = float(beta)
-    #     self.gamma = float(gamma)
-    #     self.ckpt_path = Path(ckpt_path)
-    #     self.representation_fns = representation_fns or {}
-    #     # Initialize latent representations
-    #     self.posterior_means = {}
-    #     for mod, z_size in z_sizes.items():
-    #         self.posterior_means[mod] = tf.Variable(tf.random.normal((self.n_train,(z_size))))
-    #     self.shared_post_mean = tf.Variable(tf.random.normal((self.n_train,(shared_size))), trainable=True)
-    #     # Initialize masks
-    #     self.shared_mask = LearnableMask(shared_size, init_mask_val=0, 
-    #                                      initial_temperature=100, final_temperature=0.2)
-    #     self.modality_masks = {}
-    #     for modality_name, z_size in self.z_sizes.items():
-    #         self.modality_masks[modality_name] = LearnableMask(z_size, init_mask_val=0, 
-    #                                                            initial_temperature=100, final_temperature=0.2)
-    #     # Initialize pretrained models
-    #     self.encoders, self.decoders = {}, {}
-    #     for model_name in modality_names:
-    #         encoder, decoder = self._add_disentangled_heads(encoders[model_name], decoders[model_name], 
-    #                                                         modality_shapes[model_name], z_s_size=shared_size, 
-    #                                                         z_m_size=z_sizes[model_name],
-    #                                                         representation_fn=representation_fns[model_name],trainable=True)
-    #         self.encoders[model_name] = encoder
-    #         self.decoders[model_name] = decoder
-
-    #     self.raw_encoder_outputs = {mod: {} for mod,_ in self.encoders.items()}
-
-
-
 
     def _set_trainable_mask(self, trainable):
         for modality_name, z_size in self.z_sizes.items():
