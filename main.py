@@ -16,7 +16,7 @@ import seaborn as sns
 sns.set_theme
 
 from fusion import DeMuReFusion, DeMuReFusionMI, build_model
-from utils import collate_multimodal_fn, load_pretrained_hub_models, get_dataloader_input_size, plot_losses, make_exp_path
+from utils import  load_pretrained_hub_models, get_dataloader_input_size, plot_losses, make_exp_path
 
 tf.keras.callbacks.TerminateOnNaN()
 tf.config.list_physical_devices('GPU')
@@ -40,7 +40,7 @@ from models import (BERTDecoder,
                     BERTEmbeddingDecoder,
                     DINOv2EmbeddingDecoder
 )
-from data import Multimodal3DIdent, Modality, DeMuReFusionConfig, DeMureMIFusionConfig, TrainConfig, ModalityType, load_configs, save_configs, load_train_config
+from data import Multimodal3DIdent, Modality, DeMuReFusionConfig, DeMuReMIFusionConfig, TrainConfig, ModalityType, load_configs, save_configs, load_train_config, collate_multimodal_fn
 from evaluation import run_eval_to_csv_and_plot
 
 
@@ -48,11 +48,14 @@ from evaluation import run_eval_to_csv_and_plot
 from torch.utils.data import DataLoader
 
 parser = argparse.ArgumentParser(description='DeMuRe Fusion')
-parser.add_argument('--data_dir', default="/home/apxye/multimodal/ID3/m3di")
-parser.add_argument('--config_path')
+parser.add_argument('--data_dir', default="/Users/moritz/Downloads/m3di")
+parser.add_argument('--config_path', default="/Users/moritz/Documents/VsCodeWorkspace/Python/MODES/experiment_config.json")
 
 
 def main():
+    print("TensorFlow:", tf.__version__)
+    print("Physical devices:", tf.config.list_physical_devices())
+    print("GPUs:", tf.config.list_physical_devices("GPU"))
     args = parser.parse_args()
     data_dir = Path(args.data_dir)
     config_path = Path(args.config_path)

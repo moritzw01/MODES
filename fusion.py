@@ -18,7 +18,7 @@ from data import DeMuReFusionConfig, DeMuReMIFusionConfig, TrainConfig, Modality
 
 from torch.utils.data import DataLoader
 
-
+from tqdm import tqdm
 
 
 def build_model(config: DeMuReFusionConfig, num_train_samples: int ):
@@ -136,54 +136,6 @@ class DeMuReFusion():
             self.modality_masks[modality_name].trainable = trainable
         self.shared_mask.trainable = trainable
 
-    def load_encoder_for_inference(self):
-        ckpt_path = self.ckpt_path
-
-        for modal_name in self.modality_names:
-
-            encoder = self.encoders[modal_name]
-
-            # 1. Dummy inputs anhand des ursprünglichen Backbones erstellen
-            dummy_input = create_encoder_inputs(
-                encoder.backbone,
-                self.modality_shapes[modal_name]
-            )
-
-            # 2. Backbone aufrufen und Representation erzeugen
-            representation = encoder.backbone(
-                dummy_input,
-                training=False
-            )
-
-            # 3. Disentanglement-Heads bauen
-            encoder.heads(
-                representation,
-                training=False
-            )
-
-            # 4. Gesamten Encoder aufrufen
-            encoder(
-                dummy_input,
-                training=False
-            )
-
-            # 5. Gespeicherte Gewichte laden
-            weight_path = (
-                ckpt_path / f"{modal_name}_encoder.weights.h5"
-            )
-
-            encoder.load_weights(weight_path)
-
-            # 6. Encoder für Inferenz einfrieren
-            encoder.trainable = False
-
-            # Cache zurücksetzen
-            encoder.clear_cache()
-
-            print(f"Loaded encoder: {modal_name}")
-
-        print("All encoder weights successfully loaded.")
-
 
     def _add_disentangled_heads(
             self,
@@ -236,7 +188,7 @@ class DeMuReFusion():
             ),
             inputs
         )
-        _ = encoder(dummy_inputs, training=False)
+        _ = encoder(inputs = dummy_inputs, training=False)
         
         encoder.clear_cache()
                 
@@ -785,11 +737,14 @@ class DeMuReFusion():
 
     def warmup_caches(self, warmup_loader) -> bool:
         print("Fülle VRAM-Caches einmalig...", flush=True)
-        for data in warmup_loader:
+        for data in tqdm(warmup_loader, desc="Warming up"):
             batch_ids = data["id"]
-        for mod in self.modality_names:
-            x_m = convert_modality_input(data, mod)
-            self.encoders[mod].get_representation(x_m, idx=batch_ids)
+
+            for mod in self.modality_names:
+                x_m = convert_modality_input(data, mod)
+                self.encoders[mod].get_representation(
+                    x_m, idx=batch_ids
+                )
 
         # Optional: Große Backbones (DINOv2, BERT) komplett aus dem VRAM löschen!
         for mod in self.modality_names:

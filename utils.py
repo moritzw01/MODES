@@ -16,7 +16,6 @@ from pathlib import Path
 import numpy as np
 
 import keras 
-from data import MultiModalSample
 
 
 def make_exp_path(experiment_path: Path) -> Path: 
@@ -50,40 +49,6 @@ def plot_losses(out_path: Path, modality_loss, shared_loss, enc_loss):
     plt.tight_layout()
     plt.savefig(out_path / "train_curves.pdf")
 
-
-
-def collate_multimodal_fn(batch: list[MultiModalSample]):
-
-    collated_data = {}
-    
-    collated_data["id"] = torch.tensor(
-        [item.idx for item in batch],
-        dtype=torch.long
-    )
-
-    if batch[0].modalities is None: 
-        return collated_data["id"] 
-
-    for mod in batch[0].mod_names:
-
-        modality_data = batch[0].modalities[mod].data
-
-        if isinstance(modality_data, dict):
-            collated_data[mod] = {
-                key: torch.stack([
-                    item.modalities[mod].data[key]
-                    for item in batch
-                ])
-                for key in modality_data
-            }
-
-        else:
-            collated_data[mod] = torch.stack([
-                item.modalities[mod].data
-                for item in batch
-            ])
-
-    return collated_data
 
 def get_dataloader_input_size(dataloader: DataLoader):
     """

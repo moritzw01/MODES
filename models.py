@@ -124,10 +124,6 @@ class BERTEmbeddingDecoder(keras.Model):
         return self.decoder(z, training=training)
 
 
-import tensorflow as tf
-import keras
-
-
 class CachedEncoder(keras.Model):
     def __init__(self, backbone, heads, **kwargs):
         super().__init__(**kwargs)
@@ -184,8 +180,8 @@ class CachedEncoder(keras.Model):
         return [output1, output2, representation]
 
 
-
-
+from pathlib import Path
+import pickle
 
 import keras
 from keras import ops
@@ -258,21 +254,58 @@ class FastCachedEncoder(keras.Model):
         return self.get_cached_representation(idx)
 
     def call(self, inputs=None, idx=None, representation=None, training=False):
-        # give representation into call before taping to not tape the backbone 
+        # give representation into call before taping to not tape the backbone
         if representation is None:
-            # calculate either representation from the backbone or get it from the cache 
-            if inputs is not None:
+            if inputs is not None and idx is not None:
+                # Mit Inputs + IDs -> Cache nutzen / befüllen
                 representation = self.get_representation(inputs, idx=idx)
             elif idx is not None:
+                # Nur mit IDs -> direkt aus dem Cache lesen
                 representation = self.get_cached_representation(idx)
+            elif inputs is not None:
+                # Nur mit Inputs (z. B. beim Dummy-Init oder Test-Inference ohne Cache) -> direkt Backbone
+                representation = self.backbone(inputs, training=False)
             else:
                 raise ValueError(
                     "Entweder 'inputs', 'idx' oder 'representation' muss übergeben"
                     " werden."
                 )
-
         output1, output2 = self.heads(representation, training=training)
         return [output1, output2, representation]
+
+    def save_cache(self, filepath: Path):
+        """Speichert den VRAM-Cache und die Maske als .pkl-Datei."""
+        filepath = Path(filepath)
+        filepath.parent.mkdir(parents=True, exist_ok=True)
+
+        payload = {
+            "cache_tensor": ops.convert_to_numpy(self.cache_tensor),
+            "is_cached": ops.convert_to_numpy(self.is_cached),
+            "num_samples": self.num_samples,
+            "emb_dim": self.emb_dim,
+        }
+
+        with open(filepath, "wb") as f:
+            pickle.dump(payload, f, protocol=pickle.HIGHEST_PROTOCOL)
+
+
+    def load_cache(self, filepath):
+        """Lädt den Cache aus einer .pkl-Datei direkt in die VRAM-Variablen."""
+        with open(filepath, "rb") as f:
+            payload = pickle.load(f)
+
+        if (
+            payload["num_samples"] != self.num_samples
+            or payload["emb_dim"] != self.emb_dim
+        ):
+            raise ValueError(
+                f"Cache-Dimensionen passen nicht: Datei hat ({payload['num_samples']},"
+                f" {payload['emb_dim']}), Modell erwartet ({self.num_samples},"
+                f" {self.emb_dim})."
+            )
+
+        self.cache_tensor.assign(payload["cache_tensor"])
+        self.is_cached.assign(payload["is_cached"])
 
 
 class RepresentationAdapter(keras.layers.Layer):
