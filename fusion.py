@@ -12,11 +12,13 @@ from tensorflow_probability.python.distributions import logistic
 from mi_estimators import *
 import time
 from pathlib import Path
-from models import CachedEncoder
-from data import DeMuReFusionConfig, DeMuReMIFusionConfig, TrainConfig, WarmUpType
+from models import FastCachedEncoder
+from data import DeMuReFusionConfig, DeMuReMIFusionConfig, TrainConfig, ModalityType
 
 
 from torch.utils.data import DataLoader
+
+
 
 
 def build_model(config: DeMuReFusionConfig, num_train_samples: int ):
@@ -58,8 +60,7 @@ class DeMuReFusion():
     def __init__(self, config: DeMuReFusionConfig, num_train_samples):
 
         super(DeMuReFusion, self).__init__()
-
-        self.fusion_config = config
+        
         self.mask = config.mask
         self.z_sizes = config.z_sizes
         self.shared_size = config.shared_size
@@ -105,7 +106,7 @@ class DeMuReFusion():
             )
 
         # Initialize pretrained models
-        self.encoders = {}
+        self.encoders: dict[ModalityType, FastCachedEncoder] = {}
         self.decoders = {}
 
         for modality_name, modality in config.modalities.items():
@@ -220,9 +221,11 @@ class DeMuReFusion():
 
         # cached encoder uncouples the heads from the backbone during training and uses caching 
         # for bigger batch size and faster training with big Transformer models 
-        encoder = CachedEncoder(
+        encoder = FastCachedEncoder(
             backbone=backbone_model,
-            heads=heads_model
+            heads=heads_model,
+            num_samples=self.n_train,
+            emb_dim=representation.shape[1]
         )
         dummy_inputs = tf.nest.map_structure(
             lambda t: tf.zeros(
@@ -312,15 +315,41 @@ class DeMuReFusion():
         optimizer_encoder_1 = tf.keras.optimizers.Adam(learning_rate=lr_enc, clipvalue=1)
         optimizer_encoder_2 = tf.keras.optimizers.Adam(learning_rate=lr_enc, clipvalue=1)
 
+        checkpoint = tf.train.Checkpoint(
+                        encoders=self.encoders,
+                        decoders=self.decoders,
+                        shared_post_mean=self.shared_post_mean,
+                        posterior_means=self.posterior_means,
+                        shared_mask=self.shared_mask,
+                        modality_masks=self.modality_masks
+                    )
+
         # Run the first round without the masking
         if no_mask_epochs is not None and self.mask is True:
             self.mask = False
+            start = time.perf_counter()
             print("modality latent...", flush=True)
-            m_loss.extend(self.optimize_modality_latent(trainloader, lr_dec, no_mask_epochs, [optimizer_1,optimizer_2]))
+            m_loss.extend(self.optimize_modality_latent(trainloader, no_mask_epochs, [optimizer_1,optimizer_2]))
+            print(
+                f"Modality optimization: {time.perf_counter() - start:.2f}s",
+                flush=True
+            )
+
+            start = time.perf_counter()
             print("shared latent...", flush=True)
-            shared_loss.extend(self.optimize_shared_latent(trainloader, lr_dec, no_mask_epochs, [optimizer_3,optimizer_4]))
+            shared_loss.extend(self.optimize_shared_latent(trainloader, no_mask_epochs, [optimizer_3,optimizer_4]))
+            print(
+                f"Shared optimization: {time.perf_counter() - start:.2f}s",
+                flush=True
+            )
+            start = time.perf_counter()
             print("Encoder...", flush=True)
-            enc_loss.extend(self.train_encoder(trainloader, lr_enc, no_mask_epochs, [optimizer_encoder_1, optimizer_encoder_2]))
+            enc_loss.extend(self.train_encoder(trainloader, no_mask_epochs, [optimizer_encoder_1, optimizer_encoder_2]))
+            print(
+                f"Encoder training: {time.perf_counter() - start:.2f}s",
+                flush=True
+            )
+            
             optimizer_1 = tf.keras.optimizers.Adam(learning_rate=lr_dec, clipvalue=1)
             optimizer_2 = tf.keras.optimizers.Adam(learning_rate=lr_dec, clipvalue=1)
             optimizer_3 = tf.keras.optimizers.Adam(learning_rate=lr_dec, clipvalue=1)
@@ -330,7 +359,7 @@ class DeMuReFusion():
         for iter_round in range(iteration_count):
             start = time.perf_counter()
             print("Starting modality optimization...", flush=True)
-            m_loss.extend(self.optimize_modality_latent(trainloader, lr_dec, epochs_dec, [optimizer_1,optimizer_2]))
+            m_loss.extend(self.optimize_modality_latent(trainloader, epochs_dec, [optimizer_1,optimizer_2]))
             print(
                 f"Modality optimization: {time.perf_counter() - start:.2f}s",
                 flush=True
@@ -338,7 +367,7 @@ class DeMuReFusion():
 
             start = time.perf_counter()
             print("Starting shared optimization...", flush=True)
-            shared_loss.extend(self.optimize_shared_latent(trainloader, lr_dec, epochs_dec, [optimizer_3,optimizer_4]))
+            shared_loss.extend(self.optimize_shared_latent(trainloader, epochs_dec, [optimizer_3,optimizer_4]))
             print(
                 f"Shared optimization: {time.perf_counter() - start:.2f}s",
                 flush=True
@@ -346,7 +375,7 @@ class DeMuReFusion():
             start = time.perf_counter()
             print("Starting encoder training...", flush=True)
 
-            enc_loss.extend(self.train_encoder(trainloader, lr_enc, epochs_enc, [optimizer_encoder_1, optimizer_encoder_2]))
+            enc_loss.extend(self.train_encoder(trainloader, epochs_enc, [optimizer_encoder_1, optimizer_encoder_2]))
             print(
                 f"Encoder training: {time.perf_counter() - start:.2f}s",
                 flush=True
@@ -358,22 +387,13 @@ class DeMuReFusion():
                 modality_specific_masks[modality_name].append(self.modality_masks[modality_name].binary_mask.numpy())
             self._anneal_temperature(modality_name='shared', annealing_strategy=temp_annealing, iter_round=iter_round, n_rounds=iteration_count)           
             shared_mask.append(self.shared_mask.binary_mask.numpy()) 
-            tf.keras.backend.clear_session()
-            gc.collect() 
+            #tf.keras.backend.clear_session()
+            #gc.collect() 
             # Prepare the data as a dictionary or list of lists
             np.savez(self.ckpt_path / "train_tracker.npz", modality_loss=m_loss, shared_loss=shared_loss, 
                     encoder_loss=enc_loss, shared_mask=np.stack(shared_mask),
                     m1_mask= np.stack(modality_specific_masks[self.modality_names[0]]),
                     m2_mask= np.stack(modality_specific_masks[self.modality_names[1]]))
-
-            checkpoint = tf.train.Checkpoint(
-                encoders=self.encoders,
-                decoders=self.decoders,
-                shared_post_mean=self.shared_post_mean,
-                posterior_means=self.posterior_means,
-                shared_mask=self.shared_mask,
-                modality_masks=self.modality_masks
-            )
 
             checkpoint.write(str(self.ckpt_path / f"fusion_checkpoint_iter{iter_round}"))
 
@@ -383,15 +403,6 @@ class DeMuReFusion():
                         encoder_loss=enc_loss, shared_mask=np.stack(shared_mask),
                         m1_mask= np.stack(modality_specific_masks[self.modality_names[0]]),
                         m2_mask= np.stack(modality_specific_masks[self.modality_names[1]])) 
-            checkpoint = tf.train.Checkpoint(
-                            encoders=self.encoders,
-                            decoders=self.decoders,
-                            shared_post_mean=self.shared_post_mean,
-                            posterior_means=self.posterior_means,
-                            shared_mask=self.shared_mask,
-                            modality_masks=self.modality_masks
-                        )
-            
             checkpoint.write(str(self.ckpt_path / f"fusion_checkpoint_iter{iter_round}_extra_enc_training"))
         return dec_loss, enc_loss, shared_loss, m_loss
     
@@ -413,8 +424,12 @@ class DeMuReFusion():
                 anneal_rate = (final_temperature - initial_temperature) / (n_rounds-1)
                 self.modality_masks[modality_name].temperature = initial_temperature - anneal_rate*iter_round
 
+    
 
-    def optimize_modality_latent(self, trainloader, lr, n_epochs, optimizers):
+    def optimize_modality_latent(self,
+                                 trainloader: DataLoader,
+                                 n_epochs: int,
+                                 optimizers):
             loss_fn = tf.keras.losses.MeanSquaredError()
             loss_trend = []  
             if self.mask:
@@ -430,12 +445,21 @@ class DeMuReFusion():
                     batch_ids = data["id"]
                     for m_ind, (mod, z) in enumerate(self.posterior_means.items()):
                         # calling the encoders with ids for caching 
-                        x_m = convert_modality_input(data, mod)
-                        _, _, target_representation = self.encoders[mod](x_m, idx=batch_ids, training=False)
-                        prev_modality = self.modality_names[m_ind-1 if m_ind>0 else self.n_modalitites-1]
-                        prev_input = convert_modality_input(data, prev_modality)
-                        _, z_s_other, _ = self.encoders[prev_modality](prev_input, idx = batch_ids, training=False)
-                    
+                        # in case every item is cached after the first run the flag skip_raw_data from the 
+                        # dataset is set to true and just the ids are returned from the dataloader 
+                        
+
+                        if trainloader.dataset.skip_raw_data: 
+                            target_representation = self.encoders[mod].get_cached_representation(batch_ids)
+                            _, z_s_other, _ = self.encoders[mod](idx=batch_ids)
+                        else: 
+                            x_m = convert_modality_input(data, mod)
+                            _, _, target_representation = self.encoders[mod](x_m, idx=batch_ids, training=False)
+
+                            prev_modality = self.modality_names[m_ind-1 if m_ind>0 else self.n_modalitites-1]
+                            prev_input = convert_modality_input(data, prev_modality)
+                            _, z_s_other, _ = self.encoders[prev_modality](prev_input, idx = batch_ids, training=False)
+                        
                         with tf.GradientTape() as tape:
                             loss = 0
                             trainable_var = [self.shared_mask.mask_logits] if (self.mask) else []
@@ -462,11 +486,16 @@ class DeMuReFusion():
                             trainable_var.extend(self.decoders[mod].trainable_variables)
                         gradients = tape.gradient(loss, trainable_var)
                         optimizers[m_ind].apply_gradients(zip(gradients, trainable_var))
-                        batch_loss += loss.numpy()
+                        batch_loss += loss
+                        
                         del tape
+                    epoch_loss_sum += batch_loss
+                    num_batches += 1
+                    epoch_loss.append(batch_loss)
                     batch_ind += batch_size     
-                    epoch_loss.append(batch_loss) 
-                loss_trend.append(np.mean(epoch_loss))      
+                    
+                loss_trend.append( (epoch_loss_sum/num_batches).numpy())
+
             if not np.isnan(loss.numpy()):
                 np.save(
                     self.ckpt_path / "shared_mask",
@@ -489,7 +518,7 @@ class DeMuReFusion():
                     )
             return loss_trend
     
-    def optimize_shared_latent(self, trainloader, lr, n_epochs, optimizers):
+    def optimize_shared_latent(self, trainloader: DataLoader, n_epochs, optimizers):
         loss_fn = tf.keras.losses.MeanSquaredError()
         loss_trend = []
         if self.mask:
@@ -503,14 +532,15 @@ class DeMuReFusion():
                 batch_loss = 0
                 batch_ids = data["id"]
                 for m_ind, (mod, z) in enumerate(self.posterior_means.items()):
-                    x_m = convert_modality_input(data, mod)
+                    
+                    if trainloader.dataset.skip_raw_data:
+                        target_representation = self.encoders[mod].get_cached_representation(batch_ids)
+                    else: 
+                        x_m = convert_modality_input(data, mod)
+                        _, _, target_representation = self.encoders[mod](x_m, idx=batch_ids, training=False)
 
-                    _, _, target_representation = self.encoders[mod](x_m, idx=batch_ids, training=False)
                     with tf.GradientTape() as tape:
                         trainable_var = [self.shared_post_mean]
-
-                        #target_representation = self.generate_target_representation(data, mod)
-
                         batch_size = target_representation.shape[0]
                         mse = self.shared_post_mean[batch_ind:batch_ind+batch_size]**2           
                         noise_m = tf.random.normal(shape=(batch_size ,self.z_sizes[mod]), mean=0.0, stddev=0.1)
@@ -530,11 +560,13 @@ class DeMuReFusion():
                             loss += self.beta*(self.modality_masks[mod].l1()) + (self.gamma*self.modality_masks[mod].entropy_regularization())
                     gradients = tape.gradient(loss, trainable_var)
                     optimizers[m_ind].apply_gradients(zip(gradients, trainable_var))
-                    batch_loss += loss.numpy()
+                    batch_loss += loss
                     del tape 
                 batch_ind += batch_size 
                 epoch_loss.append(batch_loss) 
-            loss_trend.append(np.mean(epoch_loss))  
+                epoch_loss_sum += batch_loss
+                num_batches += 1
+            loss_trend.append( (epoch_loss_sum/num_batches).numpy()) 
         if not np.isnan(loss.numpy()):
             for mod, zm in self.posterior_means.items():
                 self.decoders[mod].save_weights(
@@ -557,7 +589,7 @@ class DeMuReFusion():
             )
         return loss_trend
     
-    def train_encoder(self, trainloader, lr, n_epochs, optimizers):
+    def train_encoder(self, trainloader: DataLoader, n_epochs, optimizers):
         loss_trend = []
         self._set_trainable_mask(trainable=False)
         for epoch in range(n_epochs):
@@ -567,16 +599,20 @@ class DeMuReFusion():
                 batch_loss = 0
                 batch_ids = data["id"]
                 for m_ind, (mod, encoder) in  enumerate(self.encoders.items()):
-                    x_m = convert_modality_input(data, mod)
-                    
-                    
+
                     # caching inside the encoder and getting the representation from the backbone
                     # to feed it into the heads inside the taped gradient to not store the backbone for backprop 
                     # results in faster training with higher batchsize  
-                    rep = encoder.get_representation(x_m, idx=batch_ids)
+
+                    # the skip_raw_data flag is activated if every datapoint is cached --> dataloader only returns ids 
+                    if trainloader.dataset.skip_raw_data: 
+                        rep = encoder.get_cached_representation(batch_ids)
+                    else: 
+                        x_m = convert_modality_input(data, mod)
+                        rep = encoder.get_representation(x_m, idx=batch_ids)
                     batch_size = rep.shape[0]
                     with tf.GradientTape() as tape:
-                        z_m, z_s, _ = encoder(inputs = x_m, representation = rep)
+                        z_m, z_s, _ = encoder(representation = rep)
                         shared_mse = (self.shared_post_mean[batch_ind:batch_ind+batch_size] - z_s)**2
                         mod_mse = (self.posterior_means[mod][batch_ind:batch_ind+batch_size]-z_m)**2
                         shared_loss = tf.reduce_sum(self.shared_mask(shared_mse), -1)/tf.reduce_sum(self.shared_mask.binary_mask)
@@ -586,10 +622,12 @@ class DeMuReFusion():
                     gradients = tape.gradient(loss, trainable_var)
                     optimizers[m_ind].apply_gradients(zip(gradients, trainable_var))
                     del tape
-                batch_loss += loss.numpy()
+                batch_loss += loss
                 batch_ind += batch_size 
                 epoch_loss.append(batch_loss)
-            loss_trend.append(np.mean(epoch_loss))  
+                epoch_loss_sum += batch_loss
+                num_batches += 1
+            loss_trend.append( (epoch_loss_sum/num_batches).numpy())
         if not np.isnan(loss.numpy()):
             for (mod, encoder) in self.encoders.items():
                 encoder.save_weights(self.ckpt_path / f"{mod}_encoder.weights.h5")
@@ -742,6 +780,21 @@ class DeMuReFusion():
         for encoder in self.encoders.values():
             if hasattr(encoder, "clear_cache"):
                 encoder.clear_cache()
+
+    def warmup_caches(self, warmup_loader) -> bool:
+        print("Fülle VRAM-Caches einmalig...", flush=True)
+        for data in warmup_loader:
+            batch_ids = data["id"]
+        for mod in self.modality_names:
+            x_m = convert_modality_input(data, mod)
+            self.encoders[mod].get_representation(x_m, idx=batch_ids)
+
+        # Optional: Große Backbones (DINOv2, BERT) komplett aus dem VRAM löschen!
+        for mod in self.modality_names:
+            self.encoders[mod].backbone = None
+        gc.collect()
+
+        return all(encoder.is_fully_cached for _, encoder in self.encoders.items())
 
 
 from fvcore.common.param_scheduler import LinearParamScheduler, ConstantParamScheduler, CompositeParamScheduler
@@ -1208,7 +1261,8 @@ class DeMuReFusionMI(DeMuReFusion):
             checkpoint.write(str(self.ckpt_path / f"fusion_checkpoint_iter{iter_round}_extra_enc_training"))
         return dec_loss, enc_loss, shared_loss, m_loss
 
-
+    
+       
     
 class LearnableMask(keras.layers.Layer):
     def __init__(self, input_dim, straight_through=True, init_mask_val=0, initial_temperature=1, final_temperature=0.2):
@@ -1300,72 +1354,13 @@ def convert_modality_input(data, modality):
         return tf.nest.map_structure(tf.convert_to_tensor, x)
 
 
+    
 
+def prepare_data_input(data, mod):
+    has_raw_data = mod in data 
 
-
-
-# def __init__(self,
-#                  encoders,
-#                  decoders,
-#                  num_train_samples,
-#                  z_sizes,
-#                  shared_size,
-#                  modality_names,
-#                  modality_shapes,
-#                  ckpt_path,
-#                  gamma=1,
-#                  mask=False,
-#                  beta=1,
-#                  representation_fns=None,
-#                  mi_lr = 1e-4,
-#                  mi_num_iter = 5,
-#                  l1 = 0.1,
-#                  l2 = 0.1):
-#         super().__init__(encoders, decoders, num_train_samples, z_sizes, shared_size, modality_names, modality_shapes, ckpt_path, gamma, mask, beta, representation_fns)
-        
-#         self.mi_num_iter = mi_num_iter
-#         self.l1 = l1 # amount of MI between shared und specific on the Loss function 
-#         self.l2 = l2 # amount of MI between shared across modalities 
-#         # self.estimator_name = estimator_name
-#         # self.mi_estimators = eval(estimator_name)(self.sample_dim, self.sample_dim, self.hidden_size).cuda()
-#         # self.mi_optimizer = torch.optim.Adam(self.mi_estimator.parameters(), lr = lr)
-
-#         # Dictionaries for the specific-vs-shared estimators (CLUB)
-#         self.mi_estimators = {}
-#         self.mi_optimizers = {}
-
-#         # 1. Shared MI estimator: maximizes MI between shared modalities -> uses InfoNCE
-#         # Both inputs have dimension self.shared_size
-#         shared_hidden_size = max(
-#             64,
-#             min(256, 2 * self.shared_size)
-#         )
-
-#         self.shared_mi_estimator = InfoNCE(
-#             x_dim=self.shared_size,
-#             y_dim=self.shared_size,
-#             hidden_size=shared_hidden_size
-#         )
-
-#         self.shared_mi_optimizer = tf.keras.optimizers.Adam(learning_rate=mi_lr)
-
-#         # 2. Modality-specific MI estimators: minimizes MI between specific (x) and shared (y) -> uses CLUB
-#         for mod_name, z_size in self.z_sizes.items():
-#             specific_dim = z_size
-#             shared_dim = self.shared_size
-
-#             hidden_size = max(
-#                 64,
-#                 min(256, 2 * max(shared_dim, specific_dim))
-#             )
-
-#             # Note: x_dim = specific_dim, y_dim = shared_dim to match estimator(z_m, z_s)
-#             self.mi_estimators[mod_name] = CLUB(
-#                 x_dim=specific_dim,
-#                 y_dim=shared_dim,
-#                 hidden_size=hidden_size
-#             )
-
-#             self.mi_optimizers[mod_name] = tf.keras.optimizers.Adam(learning_rate=mi_lr)
-
-
+    if has_raw_data: 
+        x_m = convert_modality_input(data, mod)
+    else: 
+        x_m = None
+    return data["id"], x_m

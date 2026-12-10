@@ -133,7 +133,7 @@ class CachedEncoder(keras.Model):
         super().__init__(**kwargs)
         self.backbone = backbone
         self.heads = heads
-        self.cache = {}  # Dict: sample_idx -> CPU-Tensor
+        self.cache = {} 
 
     def clear_cache(self): 
         self.cache = {}
@@ -161,6 +161,10 @@ class CachedEncoder(keras.Model):
                 missing_ids.append(sample_id)
 
         if missing_pos:
+            print(
+                f"Cache miss: {len(missing_pos)}/{len(idx_list)}",
+                flush=True
+            )
             # lambda is a way to extract the data from nested data structs like dicts etc
             missing_inputs = tf.nest.map_structure(lambda x: tf.gather(x, missing_pos), inputs)
             computed = self.backbone(missing_inputs, training=False)
@@ -179,6 +183,96 @@ class CachedEncoder(keras.Model):
         output1, output2 = self.heads(representation, training=training)
         return [output1, output2, representation]
 
+
+
+
+
+import keras
+from keras import ops
+
+class FastCachedEncoder(keras.Model):
+
+    def __init__(
+        self, backbone, heads, num_samples=125000, emb_dim=768, **kwargs
+    ):
+        super().__init__(**kwargs)
+        self.backbone = backbone
+        self.heads = heads
+        self.num_samples = num_samples
+        self.emb_dim = emb_dim
+
+        self.cache_tensor = self.add_weight(
+            shape=(num_samples, emb_dim),
+            initializer="zeros",
+            dtype="float32",
+            trainable=False,
+            name="embedding_cache",
+        )
+        self.is_cached = self.add_weight(
+            shape=(num_samples,),
+            initializer="zeros",
+            dtype="bool",
+            trainable=False,
+            name="cache_mask",
+        )
+
+    @property
+    def is_fully_cached(self):
+        return bool(ops.all(self.is_cached))
+
+    def clear_cache(self):
+        self.is_cached.assign(ops.zeros((self.num_samples,), dtype="bool"))
+
+    def get_cached_representation(self, idx):
+        """Reiner, ultraschneller VRAM-Lookup nur über IDs (ohne Backbone)."""
+        idx = ops.cast(idx, "int32")
+        return ops.take(self.cache_tensor, idx, axis=0)
+
+    def get_representation(self, inputs, idx):
+        """Berechnet fehlende Embeddings über den Backbone und speichert sie im Cache."""
+        idx = ops.cast(idx, "int32")
+        batch_cached_mask = ops.take(self.is_cached, idx, axis=0)
+        missing_mask = ops.logical_not(batch_cached_mask)
+
+        if ops.any(missing_mask):
+            missing_pos = ops.nonzero(missing_mask)[0]
+            missing_ids = ops.take(idx, missing_pos, axis=0)
+            missing_inputs = keras.tree.map_structure(
+                lambda x: ops.take(x, missing_pos, axis=0), inputs
+            )
+
+            computed = self.backbone(missing_inputs, training=False)
+
+            indices_2d = ops.expand_dims(missing_ids, axis=-1)
+            self.cache_tensor.assign(
+                ops.scatter_update(self.cache_tensor, indices_2d, computed)
+            )
+            self.is_cached.assign(
+                ops.scatter_update(
+                    self.is_cached,
+                    indices_2d,
+                    ops.ones_like(missing_ids, dtype="bool"),
+                )
+            )
+
+        return self.get_cached_representation(idx)
+
+    def call(self, inputs=None, idx=None, representation=None, training=False):
+        # give representation into call before taping to not tape the backbone 
+        if representation is None:
+            # calculate either representation from the backbone or get it from the cache 
+            if inputs is not None:
+                representation = self.get_representation(inputs, idx=idx)
+            elif idx is not None:
+                representation = self.get_cached_representation(idx)
+            else:
+                raise ValueError(
+                    "Entweder 'inputs', 'idx' oder 'representation' muss übergeben"
+                    " werden."
+                )
+
+        output1, output2 = self.heads(representation, training=training)
+        return [output1, output2, representation]
 
 
 class RepresentationAdapter(keras.layers.Layer):
