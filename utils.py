@@ -16,9 +16,10 @@ from pathlib import Path
 import numpy as np
 
 import keras 
+from data import MultiModalSample
 
-def make_exp_path(path: str) -> Path: 
-    experiment_path = Path(path)
+
+def make_exp_path(experiment_path: Path) -> Path: 
     experiment_path.mkdir(parents=True, exist_ok=True)
     chck = experiment_path / "checkpoints"
     plots = experiment_path / "plots"
@@ -51,10 +52,7 @@ def plot_losses(out_path: Path, modality_loss, shared_loss, enc_loss):
 
 
 
-def collate_multimodal_fn(batch):
-    """
-    collate a batch that is returned as a dict of torch tensors on the cpu 
-    """
+def collate_multimodal_fn(batch: list[MultiModalSample]):
 
     collated_data = {}
     
@@ -62,6 +60,9 @@ def collate_multimodal_fn(batch):
         [item.idx for item in batch],
         dtype=torch.long
     )
+
+    if batch[0].modalities is None: 
+        return collated_data["id"] 
 
     for mod in batch[0].mod_names:
 

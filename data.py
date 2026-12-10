@@ -81,6 +81,8 @@ class Multimodal3DIdent(Dataset):
         }
     }
 
+
+
     def __init__(self, data_dir, modality_names, mode=None, transform=None,
                  has_labels=True, vocab_filepath=None, llm_type = "mini_lm"):
         """
@@ -92,6 +94,9 @@ class Multimodal3DIdent(Dataset):
             vocab_filepath (str): Optional path to a saved vocabulary. If None,
               the vocabulary will be (re-)created.
         """
+
+        self.skip_raw_data = False
+
         self.mod_names = modality_names
         self.mode = mode
         self.transform = transform
@@ -157,6 +162,8 @@ class Multimodal3DIdent(Dataset):
                     transforms.ToTensor(),
                     transforms.Lambda(lambda x: x.permute(1, 2, 0))
                 ])
+
+
 
 
     def _tokenize_bert(self): 
@@ -272,6 +279,12 @@ class Multimodal3DIdent(Dataset):
 
     def __getitem__(self, idx):
         # load image
+        if self.skip_raw_data: 
+            return MultiModalSample(
+                idx=idx,
+                modalities= None
+            )
+
         img_name = self.image_paths[idx]
         image = pil_loader(img_name)
         if self.transform is not None:
@@ -401,7 +414,7 @@ class ModalityData:
 @dataclass
 class MultiModalSample:
     idx: int
-    modalities: dict[str, ModalityData]
+    modalities: dict[str, ModalityData] | None 
 
     @property
     def mod_names(self):
@@ -488,10 +501,10 @@ class DeMuReMIFusionConfig(DeMuReFusionConfig):
     l2: float | None = 0.1
     
     burn_duration: float | None = None
-
 class TrainConfig(BaseModel):
 
     batch_size: int
+    warmup_batch_size: int 
     experiment_path: Path
     
     epochs_enc: int = 10
@@ -504,7 +517,6 @@ class TrainConfig(BaseModel):
     extra_encoder_training: int = 3
     no_mask_epochs: int = 2
     temp_annealing_type: str = "exponential"
-
 
 
 class ExperimentConfig(BaseModel):
