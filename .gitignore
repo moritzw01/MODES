@@ -1,5 +1,16 @@
-__pycache__/
-*.py[cod]
+# Python environments
+.venv/
+venv/
 
-.vscode
-.venv
+# Python cache
+__pycache__/
+*.pyc
+
+# Model checkpoints
+*.weights.h5
+*.keras
+*.ckpt
+
+# Experiment outputs
+experiments/
+outputs/
