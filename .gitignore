@@ -14,3 +14,5 @@ __pycache__/
 # Experiment outputs
 experiments/
 outputs/
+
+.vscode
