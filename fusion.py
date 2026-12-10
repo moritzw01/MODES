@@ -60,6 +60,8 @@ class DeMuReFusion():
     def __init__(self, config: DeMuReFusionConfig, num_train_samples):
 
         super(DeMuReFusion, self).__init__()
+
+        self.fusion_config = config
         
         self.mask = config.mask
         self.z_sizes = config.z_sizes
