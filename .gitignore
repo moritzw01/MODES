@@ -14,7 +14,8 @@ __pycache__/
 # Experiment outputs
 experiments/
 outputs/
-
+exp/
 .vscode
 
 *.npz
+
