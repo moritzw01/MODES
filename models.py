@@ -124,62 +124,6 @@ class BERTEmbeddingDecoder(keras.Model):
         return self.decoder(z, training=training)
 
 
-class CachedEncoder(keras.Model):
-    def __init__(self, backbone, heads, **kwargs):
-        super().__init__(**kwargs)
-        self.backbone = backbone
-        self.heads = heads
-        self.cache = {} 
-
-    def clear_cache(self): 
-        self.cache = {}
-
-    def get_representation(self, inputs, idx=None):
-        # run this before the taping --> no taping of the backbone 
-        if idx is None:
-            return self.backbone(inputs, training=False)
-
-        if isinstance(idx, int):
-            batch_size = int(tf.shape(tf.nest.flatten(inputs)[0])[0])
-            idx_list = list(range(idx, idx + batch_size))
-        else:
-            idx_list = idx.numpy().tolist() if hasattr(idx, "numpy") else list(idx)
-
-        reps = [None] * len(idx_list)
-        missing_pos = []
-        missing_ids = []
-
-        for pos, sample_id in enumerate(idx_list):
-            if sample_id in self.cache:
-                reps[pos] = self.cache[sample_id]
-            else:
-                missing_pos.append(pos)
-                missing_ids.append(sample_id)
-
-        if missing_pos:
-            print(
-                f"Cache miss: {len(missing_pos)}/{len(idx_list)}",
-                flush=True
-            )
-            # lambda is a way to extract the data from nested data structs like dicts etc
-            missing_inputs = tf.nest.map_structure(lambda x: tf.gather(x, missing_pos), inputs)
-            computed = self.backbone(missing_inputs, training=False)
-
-            for pos, sample_id, rep in zip(missing_pos, missing_ids, computed):
-                self.cache[sample_id] = rep
-                reps[pos] = rep
-
-        return tf.stack(reps, axis=0)
-
-    def call(self, inputs, idx=None, representation=None, training=False):
-        # calling with the representation outside of the taping 
-        if representation is None:
-            representation = self.get_representation(inputs, idx=idx)
-
-        output1, output2 = self.heads(representation, training=training)
-        return [output1, output2, representation]
-
-
 from pathlib import Path
 import pickle
 
@@ -275,7 +219,6 @@ class FastCachedEncoder(keras.Model):
 
     def save_cache(self, filepath: Path):
         """Speichert den VRAM-Cache und die Maske als .pkl-Datei."""
-        filepath = Path(filepath)
         filepath.parent.mkdir(parents=True, exist_ok=True)
 
         payload = {

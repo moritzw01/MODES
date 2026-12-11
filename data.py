@@ -565,7 +565,7 @@ def collate_multimodal_fn(batch: list[MultiModalSample]):
     )
 
     if batch[0].modalities is None: 
-        return collated_data["id"] 
+        return collated_data
 
     for mod in batch[0].mod_names:
 

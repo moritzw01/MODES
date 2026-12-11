@@ -259,6 +259,14 @@ class DeMuReFusion():
         no_mask_epochs=config.no_mask_epochs
         extra_encoder_training=config.extra_encoder_training
 
+        lr_dec_schedule = tf.keras.optimizers.schedules.CosineDecay(
+            initial_learning_rate=lr_dec,
+            decay_steps=int(len(trainloader)),
+            alpha=0.01
+        )
+
+        
+
         dec_loss, enc_loss, shared_loss, m_loss = [], [], [], []
         shared_mask = []
         modality_specific_masks = {mod: [] for mod in self.modality_names}
@@ -352,7 +360,7 @@ class DeMuReFusion():
             checkpoint.write(str(self.ckpt_path / f"fusion_checkpoint_iter{iter_round}"))
 
         if extra_encoder_training is not None:
-            enc_loss.extend(self.train_encoder(trainloader, lr_enc, extra_encoder_training, [optimizer_encoder_1, optimizer_encoder_2]))
+            enc_loss.extend(self.train_encoder(trainloader, extra_encoder_training, [optimizer_encoder_1, optimizer_encoder_2]))
             np.savez(self.ckpt_path / "train_tracker_enc.npz", modality_loss=m_loss, shared_loss=shared_loss, 
                         encoder_loss=enc_loss, shared_mask=np.stack(shared_mask),
                         m1_mask= np.stack(modality_specific_masks[self.modality_names[0]]),
@@ -393,8 +401,11 @@ class DeMuReFusion():
             
             for epoch in range(n_epochs):
                 batch_ind = 0
+                epoch_loss_sum = 0 
                 epoch_loss = []
+                num_batches = 0
                 for data in trainloader:
+                    
                     batch_loss = 0
                     batch_ids = data["id"]
                     for m_ind, (mod, z) in enumerate(self.posterior_means.items()):
@@ -482,7 +493,10 @@ class DeMuReFusion():
         for epoch in range(n_epochs):
             batch_ind = 0
             epoch_loss = []
+            epoch_loss_sum = 0
+            num_batches = 0
             for data in trainloader:
+                
                 batch_loss = 0
                 batch_ids = data["id"]
                 for m_ind, (mod, z) in enumerate(self.posterior_means.items()):
@@ -549,6 +563,8 @@ class DeMuReFusion():
         for epoch in range(n_epochs):
             batch_ind = 0
             epoch_loss = []
+            epoch_loss_sum = 0
+            num_batches = 0
             for data in trainloader:
                 batch_loss = 0
                 batch_ids = data["id"]
@@ -735,7 +751,7 @@ class DeMuReFusion():
             if hasattr(encoder, "clear_cache"):
                 encoder.clear_cache()
 
-    def warmup_caches(self, warmup_loader) -> bool:
+    def warmup_caches(self, warmup_loader, save_path: Path) -> bool:
         print("Fülle VRAM-Caches einmalig...", flush=True)
         for data in tqdm(warmup_loader, desc="Warming up"):
             batch_ids = data["id"]
@@ -748,10 +764,21 @@ class DeMuReFusion():
 
         # Optional: Große Backbones (DINOv2, BERT) komplett aus dem VRAM löschen!
         for mod in self.modality_names:
+            self.encoders[mod].save_cache(
+                save_path / f"cache_{mod}.pkl"
+            )
             self.encoders[mod].backbone = None
         gc.collect()
 
         return all(encoder.is_fully_cached for _, encoder in self.encoders.items())
+
+    def load_warmup_caches(self, load_path: Path):
+        for mod in self.modality_names:
+            self.encoders[mod].load_cache(
+                load_path / f"cache_{mod}.pkl"
+            )
+        return all(encoder.is_fully_cached for _, encoder in self.encoders.items())
+
 
 
 from fvcore.common.param_scheduler import LinearParamScheduler, ConstantParamScheduler, CompositeParamScheduler
@@ -1311,13 +1338,3 @@ def convert_modality_input(data, modality):
         return tf.nest.map_structure(tf.convert_to_tensor, x)
 
 
-    
-
-def prepare_data_input(data, mod):
-    has_raw_data = mod in data 
-
-    if has_raw_data: 
-        x_m = convert_modality_input(data, mod)
-    else: 
-        x_m = None
-    return data["id"], x_m

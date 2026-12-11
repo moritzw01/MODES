@@ -81,12 +81,12 @@ def main():
     # warmup size is the size where uncached data fits into the gpu 
     # batch size is the size where just the ids are loaded and the cached representations are used 
     # therefore results in a much bigger batch size 
-    trainset = Multimodal3DIdent(data_dir, mode="train", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
+    #trainset = Multimodal3DIdent(data_dir, mode="train", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
     valset = Multimodal3DIdent(data_dir, mode="val", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
     testset = Multimodal3DIdent(data_dir, mode="test", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
     
-    warmup_loader = DataLoader(trainset, batch_size=warmup_size,  shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
-    train_loader = DataLoader(trainset, batch_size=batch_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
+    warmup_loader = DataLoader(valset, batch_size=warmup_size,  shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
+    train_loader = DataLoader(valset, batch_size=batch_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
     valid_loader = DataLoader(valset, batch_size=warmup_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
     test_loader = DataLoader(testset, batch_size=warmup_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
     
@@ -144,10 +144,12 @@ def run(fusion_config: DeMuReFusionConfig,
     print(fusion_config.modalities, type(fusion_config.modalities))
     model = build_model(fusion_config, len(train_loader.dataset))
 
-    train_loader.dataset.skip_raw_data = model.warmup_caches(warmup_loader)
+    train_loader.dataset.skip_raw_data = model.load_warmup_caches(experiment_path / "checkpoints")#model.warmup_caches(warmup_loader, experiment_path / "checkpoints")
     print(f"cached: {train_loader.dataset.skip_raw_data}")
 
     dec_loss, enc_loss, shared_loss, modality_loss = model.train(train_loader, train_config)
+
+    train_loader.dataset.skip_raw_data = False
 
     plot_losses(out_path=experiment_path / "plots",
                 modality_loss=modality_loss, 
@@ -163,15 +165,15 @@ def run(fusion_config: DeMuReFusionConfig,
     with open(experiment_path / "checkpoints" / "train_output_reps.pkl", "wb") as f: 
         pickle.dump(train_outputs, f)
 
-    print("get test outputs and save to disk")
-    test_outputs = model.get_encoder_outputs(test_loader)
-    with open(experiment_path / "checkpoints" / "test_output_reps.pkl", "wb") as f: 
-        pickle.dump(test_outputs, f)
+    # print("get test outputs and save to disk")
+    # test_outputs = model.get_encoder_outputs(test_loader)
+    # with open(experiment_path / "checkpoints" / "test_output_reps.pkl", "wb") as f: 
+    #     pickle.dump(test_outputs, f)
 
-    print("get val outputs and save to disk")
-    val_outputs = model.get_encoder_outputs(val_loader)
-    with open(experiment_path / "checkpoints" / "val_output_reps.pkl", "wb") as f: 
-        pickle.dump(val_outputs, f) 
+    # print("get val outputs and save to disk")
+    # val_outputs = model.get_encoder_outputs(val_loader)
+    # with open(experiment_path / "checkpoints" / "val_output_reps.pkl", "wb") as f: 
+    #     pickle.dump(val_outputs, f) 
 
 
     # df_results = run_eval_to_csv_and_plot(
