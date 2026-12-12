@@ -49,7 +49,7 @@ from torch.utils.data import DataLoader
 
 parser = argparse.ArgumentParser(description='DeMuRe Fusion')
 parser.add_argument('--data_dir', default="/Users/moritz/Downloads/m3di")
-parser.add_argument('--config_path', default="/Users/moritz/Documents/VsCodeWorkspace/Python/MODES/experiment_config.json")
+parser.add_argument('--config_path', default="/Users/moritz/Documents/Uni/Master/3./multimodal learning/project/warmup/config.json")
 
 
 def main():
@@ -147,7 +147,9 @@ def run(fusion_config: DeMuReFusionConfig,
     train_loader.dataset.skip_raw_data = model.load_warmup_caches(experiment_path / "checkpoints")#model.warmup_caches(warmup_loader, experiment_path / "checkpoints")
     print(f"cached: {train_loader.dataset.skip_raw_data}")
 
-    dec_loss, enc_loss, shared_loss, modality_loss = model.train(train_loader, train_config)
+    dec_loss, enc_loss, shared_loss, modality_loss = model.train(train_loader,
+                                                                 val_loader,
+                                                                 train_config)
 
     train_loader.dataset.skip_raw_data = False
 

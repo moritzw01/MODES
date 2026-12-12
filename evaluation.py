@@ -26,7 +26,7 @@ import matplotlib.pyplot as plt
 from sklearn.metrics import confusion_matrix, classification_report
 
 
-def _extract_single_split(outputs: dict, dataloader, factors: tuple):
+def _extract_single_split(outputs: dict, dataloader: DataLoader, factors: tuple):
     """
     Liest die Latent-Repräsentationen aus `outputs` und die Ground-Truth-Faktoren
     direkt aus `dataloader.dataset.labels` (ohne Bilder von der Festplatte zu laden!).
@@ -152,14 +152,22 @@ def predict_classification(X_train, X_test, Y_train, Y_test, n_pca = None, C=0.0
     # print(classification_report(Y_test, pred_test),  flush=True)
     # return [acc_train, acc_test]
 
-def compute_metrics(Y, Y_pred, is_regression): 
+def compute_metrics(Y, Y_pred, is_regression: bool): 
     if is_regression: 
         return r2_score(Y, Y_pred)
     else: 
         return accuracy_score(Y, Y_pred)
 
 
-def phenotype_predictor(X_train, X_test, Y_train, Y_test, phenotypes, regression_phenos=("spotlight_pos",), C = 0.01, mask=None, n_pca=None): 
+def phenotype_predictor(X_train,
+                        X_test,
+                        Y_train,
+                        Y_test,
+                        phenotypes,
+                        regression_phenos=("spotlight_pos",),
+                        C = 0.01,
+                        mask=None,
+                        n_pca=None): 
     phenotypes_scores = {}
     if mask is not None:
         if tf.reduce_sum(mask) == 0:
