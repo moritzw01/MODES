@@ -38,13 +38,16 @@ def to_torch_cpu(x):
     return torch.from_numpy(keras.ops.convert_to_numpy(x)).cpu()
 
 
-def plot_losses(out_path: Path, modality_loss, shared_loss, enc_loss): 
+def plot_losses(out_path: Path, modality_loss, shared_loss, enc_loss, val_mod_loss, val_shared_loss, val_enc_loss): 
     _, axs = plt.subplots(1,3, figsize=(12, 4))
     axs[0].plot(modality_loss)
+    axs[0].plot(val_mod_loss)
     axs[0].set_title("modality-specific training loss")
     axs[1].plot(shared_loss)
+    axs[1].plot(val_shared_loss)
     axs[1].set_title("shared training loss")
     axs[2].plot(enc_loss)
+    axs[2].plot(val_enc_loss)
     axs[2].set_title("Encoder training loss")
     plt.tight_layout()
     plt.savefig(out_path / "train_curves.pdf")

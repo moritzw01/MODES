@@ -133,7 +133,7 @@ from keras import ops
 class FastCachedEncoder(keras.Model):
 
     def __init__(
-        self, backbone, heads, train_num_samples=125000, val_num_samples = None, emb_dim=768, **kwargs
+        self, backbone, heads, train_num_samples: int =125000, val_num_samples: int = None, emb_dim=768, **kwargs
     ):
         super().__init__(**kwargs)
         self.backbone = backbone

@@ -21,13 +21,13 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 
-def build_model(config: DeMuReFusionConfig, num_train_samples: int ):
+def build_model(config: DeMuReFusionConfig, num_train_samples: int, num_val_samples: int):
 
     if isinstance(config, DeMuReMIFusionConfig):
-        return DeMuReFusionMI(config, num_train_samples)
+        return DeMuReFusionMI(config, num_train_samples, num_val_samples)
 
     elif isinstance(config, DeMuReFusionConfig):
-        return DeMuReFusion(config, num_train_samples)
+        return DeMuReFusion(config, num_train_samples, num_val_samples)
 
     else:
         raise TypeError(
@@ -451,7 +451,8 @@ class DeMuReFusion():
                                  m2_mask= np.stack(modality_specific_masks[self.modality_names[1]])
                                  ) 
             checkpoint.write(str(self.ckpt_path / f"fusion_checkpoint_iter{iter_round}_extra_enc_training"))
-        return dec_loss, enc_loss, shared_loss, m_loss
+
+        return dec_loss, enc_loss, shared_loss, m_loss, val_dec_loss, val_enc_loss, val_shared_loss, val_m_loss
 
 
     
@@ -776,7 +777,10 @@ class DeMuReFusion():
             if hasattr(encoder, "clear_cache"):
                 encoder.clear_cache()
 
-    def warmup_caches(self, warmup_loader, save_path: Path) -> bool:
+    def warmup_caches(self, warmup_loader, save_path: Path, load_path: Path = None, is_val: bool = False) -> bool:
+        if load_path is not None:
+            return self.load_warmup_caches(load_path, is_val)
+
         print("Fülle VRAM-Caches einmalig...", flush=True)
         for data in tqdm(warmup_loader, desc="Warming up"):
             batch_ids = data["id"]
@@ -784,25 +788,40 @@ class DeMuReFusion():
             for mod in self.modality_names:
                 x_m = convert_modality_input(data, mod)
                 self.encoders[mod].get_representation(
-                    x_m, idx=batch_ids
+                    x_m,
+                    idx=batch_ids,
+                    is_val= is_val
                 )
 
         # Optional: Große Backbones (DINOv2, BERT) komplett aus dem VRAM löschen!
+        save_path_base = save_path
         for mod in self.modality_names:
+            if is_val: 
+                save_path = save_path_base / f"val_cache_{mod}.pkl"
+            else: 
+                save_path = save_path_base / f"cache_{mod}.pkl"
             self.encoders[mod].save_cache(
-                save_path / f"cache_{mod}.pkl"
+                save_path,
+                is_val
             )
             self.encoders[mod].backbone = None
         gc.collect()
 
-        return all(encoder.is_fully_cached for _, encoder in self.encoders.items())
+        return all(encoder.is_fully_cached(is_val) for _, encoder in self.encoders.items())
 
-    def load_warmup_caches(self, load_path: Path):
+    def load_warmup_caches(self, load_path: Path, is_val: bool = False):
+        load_path_base = load_path
+
         for mod in self.modality_names:
+            if is_val: 
+                load_path = load_path_base / f"val_cache_{mod}.pkl"
+            else: 
+                load_path = load_path_base / f"cache_{mod}.pkl"
             self.encoders[mod].load_cache(
-                load_path / f"cache_{mod}.pkl"
+                load_path,
+                is_val
             )
-        return all(encoder.is_fully_cached for _, encoder in self.encoders.items())
+        return all(encoder.is_fully_cached(is_val) for _, encoder in self.encoders.items())
 
 
 
@@ -869,9 +888,9 @@ class DeMuReFusionMI(DeMuReFusion):
     The first additional Term is minimizing MI between the shared and specific Information in the same modality. 
     The second term maximizes MI cross modality between the shared modalities.  
     """
-    def __init__(self, config: DeMuReMIFusionConfig, num_train_samples):
+    def __init__(self, config: DeMuReMIFusionConfig, num_train_samples, num_val_samples):
     
-        super(DeMuReFusion, self).__init__(config, num_train_samples)
+        super(DeMuReFusion, self).__init__(config, num_train_samples, num_val_samples)
         
         self.mask = config.mask
         self.z_sizes = config.z_sizes

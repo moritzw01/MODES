@@ -50,7 +50,7 @@ from torch.utils.data import DataLoader
 parser = argparse.ArgumentParser(description='DeMuRe Fusion')
 parser.add_argument('--data_dir', default="/Users/moritz/Downloads/m3di")
 parser.add_argument('--config_path', default="/Users/moritz/Documents/Uni/Master/3./multimodal learning/project/warmup/config.json")
-
+parser.add_argument('--cache_path', default="/Users/moritz/Documents/Uni/Master/3./multimodal learning/project/warmup/checkpoints")
 
 def main():
     print("TensorFlow:", tf.__version__)
@@ -59,6 +59,7 @@ def main():
     args = parser.parse_args()
     data_dir = Path(args.data_dir)
     config_path = Path(args.config_path)
+    cache_path = Path(args.cache_path)
     print("load encoder")
     encoder_1, encoder_2 = load_pretrained_hub_models(
         "dinov2_base",
@@ -127,7 +128,8 @@ def main():
         warmup_loader,
         train_loader, 
         valid_loader, 
-        test_loader
+        test_loader,
+        cache_path
         )
     
 
@@ -137,26 +139,43 @@ def run(fusion_config: DeMuReFusionConfig,
         warmup_loader: DataLoader,
         train_loader: DataLoader, 
         val_loader: DataLoader, 
-        test_loader: DataLoader) -> pd.DataFrame: 
+        test_loader: DataLoader,
+        cache_dir: Path = None) -> pd.DataFrame: 
 
     
     print("build model", flush=True)
     print(fusion_config.modalities, type(fusion_config.modalities))
-    model = build_model(fusion_config, len(train_loader.dataset))
+    model = build_model(fusion_config, len(train_loader.dataset), len(val_loader.dataset))
 
-    train_loader.dataset.skip_raw_data = model.load_warmup_caches(experiment_path / "checkpoints")#model.warmup_caches(warmup_loader, experiment_path / "checkpoints")
-    print(f"cached: {train_loader.dataset.skip_raw_data}")
+    train_loader.dataset.skip_raw_data = model.warmup_caches(
+        warmup_loader,
+        save_path=experiment_path / "checkpoints",
+        load_path=cache_dir,
+        is_val=False
+        )
+    val_loader.dataset.skip_raw_data = model.warmup_caches(
+        val_loader,
+        save_path=experiment_path / "checkpoints",
+        load_path=cache_dir,
+        is_val=True
+    )
+    
+    print(f"trainset cached: {train_loader.dataset.skip_raw_data}, valset cached: {val_loader.dataset.skip_raw_data}")
 
-    dec_loss, enc_loss, shared_loss, modality_loss = model.train(train_loader,
-                                                                 val_loader,
-                                                                 train_config)
+    dec_loss, enc_loss, shared_loss, modality_loss, val_dec_loss, val_enc_loss, val_shared_loss, val_mod_loss = model.train(train_loader,
+                                                                                                                            val_loader,
+                                                                                                                            train_config)
 
     train_loader.dataset.skip_raw_data = False
+    val_loader.dataset.skip_raw_data = False
 
     plot_losses(out_path=experiment_path / "plots",
                 modality_loss=modality_loss, 
                 shared_loss=shared_loss,
-                enc_loss=enc_loss)
+                enc_loss=enc_loss, 
+                val_mod_loss=val_mod_loss,
+                val_enc_loss=val_enc_loss,
+                val_shared_loss=val_shared_loss)
     print("load checkpoint for inference")
     model.load_from_checkpoint()
 
