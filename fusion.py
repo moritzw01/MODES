@@ -480,7 +480,8 @@ class DeMuReFusion():
                                  trainloader: DataLoader,
                                  n_epochs: int,
                                  optimizers,
-                                 is_val: bool):
+                                 is_val: bool
+                                 ):
 
         latents_dict = self.val_posterior_means if is_val else self.posterior_means
         
@@ -519,7 +520,7 @@ class DeMuReFusion():
                     with tf.GradientTape() as tape:
                         loss = 0
                         trainable_var = []
-                        if (not is_val) and self.mask: 
+                        if (not is_val) and self.mask:
                             trainable_var.append(self.shared_mask.mask_logits)
                         
                         # draw from the distribution by adding noise 
@@ -545,7 +546,7 @@ class DeMuReFusion():
                         loss += loss_fn(target_representation, reconst)
 
                         loss += 0.01*tf.reduce_mean(mse)
-                        trainable_var.extend(latents_dict[mod])
+                        trainable_var.append(latents_dict[mod])
                         if not is_val: 
                             trainable_var.extend(self.decoders[mod].trainable_variables)
                         
@@ -709,9 +710,10 @@ class DeMuReFusion():
                         x_m = convert_modality_input(data, mod)
                         rep = encoder.get_representation(x_m, idx=batch_ids, is_val=is_val)
                     batch_size = rep.shape[0]
+                    
 
                     if is_val: 
-                        z_m, z_s, _ = encoder(representation = rep, is_val= is_val)
+                        z_m, z_s, _ = encoder(representation = rep, is_val= is_val, training= (not is_val))
                         shared_mse = (latents_dict_shared_mean[batch_ind:batch_ind+batch_size] - z_s)**2
                         mod_mse = (latents_dict_posterior_means[mod][batch_ind:batch_ind+batch_size]-z_m)**2
                         shared_loss = tf.reduce_sum(self.shared_mask(shared_mse), -1)/tf.reduce_sum(self.shared_mask.binary_mask)
@@ -729,11 +731,11 @@ class DeMuReFusion():
                         gradients = tape.gradient(loss, trainable_var)
                         optimizers[m_ind].apply_gradients(zip(gradients, trainable_var))
                         del tape
-                    batch_loss += loss
-                    batch_ind += batch_size 
-                    epoch_loss.append(batch_loss)
-                    epoch_loss_sum += batch_loss
-                    num_batches += 1
+                batch_loss += loss
+                batch_ind += batch_size 
+                epoch_loss.append(batch_loss)
+                epoch_loss_sum += batch_loss
+                num_batches += 1
             loss_trend.append( (epoch_loss_sum/num_batches).numpy())
         if not np.isnan(loss.numpy()) and (not is_val):
             for (mod, encoder) in self.encoders.items():
@@ -772,10 +774,10 @@ class DeMuReFusion():
 
         return outputs
 
-    def clear_encoder_caches(self):
+    def clear_encoder_caches(self, is_val):
         for encoder in self.encoders.values():
             if hasattr(encoder, "clear_cache"):
-                encoder.clear_cache()
+                encoder.clear_cache(is_val)
 
     def warmup_caches(self, warmup_loader, save_path: Path, load_path: Path = None, is_val: bool = False) -> bool:
         if load_path is not None:
@@ -804,8 +806,6 @@ class DeMuReFusion():
                 save_path,
                 is_val
             )
-            self.encoders[mod].backbone = None
-        gc.collect()
 
         return all(encoder.is_fully_cached(is_val) for _, encoder in self.encoders.items())
 

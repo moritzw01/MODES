@@ -50,7 +50,7 @@ from torch.utils.data import DataLoader
 parser = argparse.ArgumentParser(description='DeMuRe Fusion')
 parser.add_argument('--data_dir', default="/Users/moritz/Downloads/m3di")
 parser.add_argument('--config_path', default="/Users/moritz/Documents/Uni/Master/3./multimodal learning/project/warmup/config.json")
-parser.add_argument('--cache_path', default="/Users/moritz/Documents/Uni/Master/3./multimodal learning/project/warmup/checkpoints")
+parser.add_argument('--cache_path', default=None)
 
 def main():
     print("TensorFlow:", tf.__version__)
@@ -59,7 +59,9 @@ def main():
     args = parser.parse_args()
     data_dir = Path(args.data_dir)
     config_path = Path(args.config_path)
-    cache_path = Path(args.cache_path)
+    cache_path = Path(args.cache_path) if type(args.cache_path) is str else None
+
+    print(config_path, flush=True)
     print("load encoder")
     encoder_1, encoder_2 = load_pretrained_hub_models(
         "dinov2_base",
@@ -82,13 +84,14 @@ def main():
     # warmup size is the size where uncached data fits into the gpu 
     # batch size is the size where just the ids are loaded and the cached representations are used 
     # therefore results in a much bigger batch size 
-    #trainset = Multimodal3DIdent(data_dir, mode="train", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
+    trainset = Multimodal3DIdent(data_dir, mode="train", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
     valset = Multimodal3DIdent(data_dir, mode="val", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
     testset = Multimodal3DIdent(data_dir, mode="test", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
     
-    warmup_loader = DataLoader(valset, batch_size=warmup_size,  shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
-    train_loader = DataLoader(valset, batch_size=batch_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
-    valid_loader = DataLoader(valset, batch_size=warmup_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
+    train_warmup_loader = DataLoader(trainset, batch_size=warmup_size,  shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
+    train_loader = DataLoader(trainset, batch_size=batch_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
+    val_warmup_loader = DataLoader(valset, batch_size=warmup_size,  shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
+    val_loader = DataLoader(valset, batch_size=batch_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
     test_loader = DataLoader(testset, batch_size=warmup_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
     
     input_dims = get_dataloader_input_size(train_loader)
@@ -125,9 +128,10 @@ def main():
     run(fusion_config,
         train_config,
         experiment_path,
-        warmup_loader,
-        train_loader, 
-        valid_loader, 
+        train_warmup_loader,
+        train_loader,
+        val_warmup_loader, 
+        val_loader, 
         test_loader,
         cache_path
         )
@@ -136,8 +140,9 @@ def main():
 def run(fusion_config: DeMuReFusionConfig,
         train_config: TrainConfig,
         experiment_path: Path,
-        warmup_loader: DataLoader,
-        train_loader: DataLoader, 
+        train_warmup_loader: DataLoader,
+        train_loader: DataLoader,
+        val_warmup_loader: DataLoader, 
         val_loader: DataLoader, 
         test_loader: DataLoader,
         cache_dir: Path = None) -> pd.DataFrame: 
@@ -148,13 +153,13 @@ def run(fusion_config: DeMuReFusionConfig,
     model = build_model(fusion_config, len(train_loader.dataset), len(val_loader.dataset))
 
     train_loader.dataset.skip_raw_data = model.warmup_caches(
-        warmup_loader,
+        train_warmup_loader,
         save_path=experiment_path / "checkpoints",
         load_path=cache_dir,
         is_val=False
         )
     val_loader.dataset.skip_raw_data = model.warmup_caches(
-        val_loader,
+        val_warmup_loader,
         save_path=experiment_path / "checkpoints",
         load_path=cache_dir,
         is_val=True
@@ -182,7 +187,7 @@ def run(fusion_config: DeMuReFusionConfig,
     # dict with modality specific representations z_m, z_s per sample 
     # z_s = outputs[modality][idx][shared] as numpy array 
     print("get train outputs and save to disk")
-    train_outputs = model.get_encoder_outputs(warmup_loader)
+    train_outputs = model.get_encoder_outputs(train_warmup_loader)
     with open(experiment_path / "checkpoints" / "train_output_reps.pkl", "wb") as f: 
         pickle.dump(train_outputs, f)
 
