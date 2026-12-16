@@ -26,7 +26,7 @@ import matplotlib.pyplot as plt
 from sklearn.metrics import confusion_matrix, classification_report
 
 
-def _extract_single_split(outputs: dict, dataloader: DataLoader, factors: tuple):
+def _extract_single_split(outputs: dict, dataloader: DataLoader, factors: tuple, masked: bool):
     """
     Liest die Latent-Repräsentationen aus `outputs` und die Ground-Truth-Faktoren
     direkt aus `dataloader.dataset.labels` (ohne Bilder von der Festplatte zu laden!).
@@ -45,8 +45,22 @@ def _extract_single_split(outputs: dict, dataloader: DataLoader, factors: tuple)
 
     for sample_id in sample_ids:
         for mod in modalities:
-            z_s = np.asarray(outputs[mod][sample_id]["shared"]).reshape(-1)
-            z_m = np.asarray(outputs[mod][sample_id]["specific"]).reshape(-1)
+            if masked:
+                z_s = np.asarray(
+                    outputs[mod][sample_id]["shared_masked"]
+                ).reshape(-1)
+
+                z_m = np.asarray(
+                    outputs[mod][sample_id]["specific_masked"]
+                ).reshape(-1)
+            else:
+                z_s = np.asarray(
+                    outputs[mod][sample_id]["shared"]
+                ).reshape(-1)
+
+                z_m = np.asarray(
+                    outputs[mod][sample_id]["specific"]
+                ).reshape(-1)
 
             z_dict[mod]["shared"].append(z_s)
             z_dict[mod]["specific"].append(z_m)
@@ -75,39 +89,9 @@ def _extract_single_split(outputs: dict, dataloader: DataLoader, factors: tuple)
     return z_dict, pd.DataFrame(y_cols)
 
 
-
-
-def adapt_train_test_for_paper_eval(
-    train_outputs: dict,
-    test_outputs: dict,
-    train_loader,
-    test_loader,
-    factors=("object_shape", "text_phrasing", "spotlight_pos")
-):
-    z_tr, y_tr = _extract_single_split(train_outputs, train_loader, factors)
-    z_te, y_te = _extract_single_split(test_outputs, test_loader, factors)
-
-    n_train = len(y_tr)
-    n_test = len(y_te)
-
-    z_combined = {}
-    for mod in z_tr.keys():
-        z_combined[mod] = {
-            rep_type: np.concatenate([z_tr[mod][rep_type], z_te[mod][rep_type]], axis=0)
-            for rep_type in ["shared", "specific", "both"]
-        }
-
-    y_combined = pd.concat([y_tr, y_te], axis=0, ignore_index=True)
-    single_split_indices = [(np.arange(0, n_train), np.arange(n_train, n_train + n_test))]
-
-    return z_combined, y_combined, single_split_indices
-
-
-
-def predict_regression(X_train, X_test, Y_train, Y_test, n_pca= None): 
-    r2_test, r2_train = [], []
+def predict_regression(X_train, X_test, Y_train, Y_test, n_pca=None): 
     predictor = make_pipeline(
-        Ridge(solver="lsqr", max_iter=250000)
+        Ridge(alpha=1.0, solver="cholesky"),
     )
     if n_pca is not None and n_pca < X_train.shape[-1]:
         pca = PCA(n_components=n_pca)
@@ -115,42 +99,28 @@ def predict_regression(X_train, X_test, Y_train, Y_test, n_pca= None):
         X_test = pca.transform(X_test)
 
     predictor.fit(X_train, Y_train)
+    return predictor.predict(X_test), predictor.predict(X_train)
 
-    return predictor.predict_proba(X_test), predictor.predict_proba(X_train)
-    # r2_test.append(r2_score(Y_test, predictor.predict(X_test)))
-    # r2_train.append(r2_score(Y_train, predictor.predict(X_train)))
-    # return [r2_train, r2_test]
 
-def predict_classification(X_train, X_test, Y_train, Y_test, n_pca = None, C=0.01):
-    acc_test, acc_train = [], []
-    # StandardScaler verhindert ConvergenceWarning beim saga-Solver
+def predict_classification(X_train, X_test, Y_train, Y_test, n_pca=None, C=0.01):
     predictor = make_pipeline(
         LogisticRegression(
-            penalty="elasticnet",
             solver="saga",
             class_weight="balanced",
             l1_ratio=0.5,
-            max_iter=6000,
-            C=C
+            max_iter=1000,
+            C=C,
+            tol=0.001 # /10 the tolerance to speed up the convergence for tasks wherer there is no real solution 
         )
     )
-
     if n_pca is not None and n_pca < X_train.shape[-1]:
         pca = PCA(n_components=n_pca)
         X_train = pca.fit_transform(X_train)
         X_test = pca.transform(X_test)
 
     predictor.fit(X_train, Y_train)
-    return predictor.predict_proba(X_test), predictor.predict_proba(X_train)
+    return predictor.predict(X_test), predictor.predict(X_train)
 
-    # acc_test.append(accuracy_score(Y_test, predictor.predict(X_test)))
-    # acc_train.append(accuracy_score(Y_train, predictor.predict(X_train)))  
-
-    # pred_test = predictor.predict(X_test)
-
-    # print(confusion_matrix(Y_test, pred_test), flush=True)
-    # print(classification_report(Y_test, pred_test),  flush=True)
-    # return [acc_train, acc_test]
 
 def compute_metrics(Y, Y_pred, is_regression: bool): 
     if is_regression: 
@@ -165,7 +135,7 @@ def phenotype_predictor(X_train,
                         Y_test,
                         phenotypes,
                         regression_phenos=("spotlight_pos",),
-                        C = 0.01,
+                        C=0.01,
                         mask=None,
                         n_pca=None): 
     phenotypes_scores = {}
@@ -174,7 +144,7 @@ def phenotype_predictor(X_train,
             for pheno in phenotypes:
                 phenotypes_scores[pheno] = [[0.0], [0.0]]
             return phenotypes_scores
-        Y_test = np.take(X_test, np.argwhere(mask == 1)[:, 0], axis=1)
+        X_test = np.take(X_test, np.argwhere(mask == 1)[:, 0], axis=1)
         X_train = np.take(X_train, np.argwhere(mask == 1)[:, 0], axis=1)
 
     for pheno in phenotypes:
@@ -187,20 +157,17 @@ def phenotype_predictor(X_train,
         
         if is_regression: 
             y_test_pred, y_train_pred = predict_regression(X_train, X_test, Y_train, Y_test, n_pca=n_pca)
-            phenotypes_scores[pheno] = (compute_metrics(Y_test, y_test_pred, is_regression),
-                                        compute_metrics(Y_train, y_train_pred, is_regression)
-                                        )
         else:
             y_test_pred, y_train_pred = predict_classification(X_train, X_test, Y_train, Y_test, n_pca=n_pca, C=C)
-            phenotypes_scores[pheno] = (compute_metrics(Y_test, y_test_pred, is_regression),
-                                        compute_metrics(Y_train, y_train_pred, is_regression)
-                                        )
+
+        phenotypes_scores[pheno] = (
+            compute_metrics(Y_train, y_train_pred, is_regression),
+            compute_metrics(Y_test, y_test_pred, is_regression),
+        )
         
         print(f"predicted {pheno}: {time.perf_counter() - start:.2f}s, {phenotypes_scores[pheno]}", flush=True)
 
     return phenotypes_scores
-
-
 
     
 # def phenotype_predictor_lf(
@@ -442,5 +409,6 @@ def run_eval_to_csv_and_plot(
     print(f"Plot erfolgreich gespeichert unter: {plot_path}")
 
     return df
+
 
 

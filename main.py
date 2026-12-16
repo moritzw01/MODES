@@ -183,40 +183,32 @@ def run(fusion_config: DeMuReFusionConfig,
                 val_shared_loss=val_shared_loss)
     print("load checkpoint for inference")
     model.load_from_checkpoint()
+    save_outputs(
+         model,
+         train_warmup_loader,
+         experiment_path / "checkpoints" / "train_output_reps.pkl"
+    )
+    save_outputs(
+         model,
+         val_warmup_loader,
+         experiment_path / "checkpoints" / "val_output_reps.pkl"
+    )
+    save_outputs(
+         model,
+         test_loader,
+         experiment_path / "checkpoints" / "test_output_reps.pkl"
+    )
 
     # dict with modality specific representations z_m, z_s per sample 
-    # z_s = outputs[modality][idx][shared] as numpy array 
-    print("get train outputs and save to disk")
-    train_outputs = model.get_encoder_outputs(train_warmup_loader)
-    with open(experiment_path / "checkpoints" / "train_output_reps.pkl", "wb") as f: 
-        pickle.dump(train_outputs, f)
+    # z_s = outputs[modality][idx][shared] as numpy array
 
-    # print("get test outputs and save to disk")
-    # test_outputs = model.get_encoder_outputs(test_loader)
-    # with open(experiment_path / "checkpoints" / "test_output_reps.pkl", "wb") as f: 
-    #     pickle.dump(test_outputs, f)
-
-    # print("get val outputs and save to disk")
-    # val_outputs = model.get_encoder_outputs(val_loader)
-    # with open(experiment_path / "checkpoints" / "val_output_reps.pkl", "wb") as f: 
-    #     pickle.dump(val_outputs, f) 
-
-
-    # df_results = run_eval_to_csv_and_plot(
-    #             train_outputs=train_outputs,
-    #             test_outputs=test_outputs,
-    #             train_loader=train_loader,
-    #             test_loader=test_loader,
-    #             factors=["object_shape", "text_phrasing", "spotlight_pos"],
-    #             csv_path=str(experiment_path / "plots" / "disentanglement_results.csv"),
-    #             plot_path=str(experiment_path / "plots" / "disentanglement_plot.png")
-    #         )
-    
-    # print(df_results.to_string(index=False))
-
-    # return df_results
-
-
+def save_outputs(model: DeMuReFusion,
+                 loader: DataLoader,
+                 save_path: Path): 
+    print("get outputs and save to disk")
+    outputs = model.get_encoder_outputs(loader)
+    with open(save_path, "wb") as f: 
+        pickle.dump(outputs, f)
 
 if __name__=="__main__": 
     main()

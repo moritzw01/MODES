@@ -171,6 +171,7 @@ class FastCachedEncoder(keras.Model):
             initializer="zeros",
             trainable=False,
         )
+        self.lock = False # just compute the outputs but no caching 
 
     def _get_cache_vars(self, is_val=False):
         if is_val:
@@ -191,11 +192,16 @@ class FastCachedEncoder(keras.Model):
         return ops.take(cache_tensor, idx, axis=0)
 
     def get_representation(self, inputs, idx, is_val=False):
+        if self.lock: 
+            return self.backbone(inputs, training = False)
+        
         cache_tensor, is_cached, _ = self._get_cache_vars(is_val)
         idx = ops.cast(idx, "int32")
         batch_cached_mask = ops.take(is_cached, idx, axis=0)
         missing_mask = ops.logical_not(batch_cached_mask)
 
+        
+        
         if ops.any(missing_mask):
             missing_pos = ops.nonzero(missing_mask)[0]
             missing_ids = ops.take(idx, missing_pos, axis=0)
@@ -221,15 +227,15 @@ class FastCachedEncoder(keras.Model):
 
     def call(self, inputs=None, idx=None, representation=None, training=False, is_val=False):
         if representation is None:
-            if inputs is not None and idx is not None:
+            if inputs is not None and idx is not None and not self.lock:
                 representation = self.get_representation(inputs, idx=idx, is_val=is_val)
-            elif idx is not None:
+            elif idx is not None and not self.lock:
                 representation = self.get_cached_representation(idx, is_val=is_val)
             elif inputs is not None:
                 representation = self.backbone(inputs, training=False)
             else:
                 raise ValueError(
-                    "Entweder 'inputs', 'idx' oder 'representation' muss übergeben werden."
+                    "Entweder 'inputs', 'idx' oder 'representation' muss übergeben werden. Im Lock Modus zwingend inputs."
                 )
         output1, output2 = self.heads(representation, training=training)
         return [output1, output2, representation]

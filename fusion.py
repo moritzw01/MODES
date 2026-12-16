@@ -21,19 +21,6 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 
-def build_model(config: DeMuReFusionConfig, num_train_samples: int, num_val_samples: int):
-
-    if isinstance(config, DeMuReMIFusionConfig):
-        return DeMuReFusionMI(config, num_train_samples, num_val_samples)
-
-    elif isinstance(config, DeMuReFusionConfig):
-        return DeMuReFusion(config, num_train_samples, num_val_samples)
-
-    else:
-        raise TypeError(
-            f"Unsupported config type: {type(config).__name__}"
-        ) 
-
 
 class DeMuReFusion():
     """
@@ -360,10 +347,8 @@ class DeMuReFusion():
             optimizer_3 = tf.keras.optimizers.Adam(learning_rate=lr_dec, clipvalue=1)
             optimizer_4 = tf.keras.optimizers.Adam(learning_rate=lr_dec, clipvalue=1)
             self.mask = True
-
-        for iter_round in range(iteration_count):
-            start = time.perf_counter()
-            print("Starting modality optimization...", flush=True)
+        
+        for iter_round in tqdm(range(iteration_count)):
             m_loss.extend(self.optimize_modality_latent(train_loader,
                                                         epochs_dec,
                                                         [optimizer_1,optimizer_2],
@@ -372,13 +357,6 @@ class DeMuReFusion():
                                                             epochs_dec,
                                                             [val_optimizer_1, val_optimizer_2],
                                                             is_val=True))
-            print(
-                f"Modality optimization: {time.perf_counter() - start:.2f}s",
-                flush=True
-            )
-
-            start = time.perf_counter()
-            print("Starting shared optimization...", flush=True)
             shared_loss.extend(self.optimize_shared_latent(train_loader,
                                                            epochs_dec,
                                                            [optimizer_3,optimizer_4],
@@ -387,13 +365,6 @@ class DeMuReFusion():
                                                                epochs_dec,
                                                                [val_optimizer_3, val_optimizer_4],
                                                                is_val=True))
-            print(
-                f"Shared optimization: {time.perf_counter() - start:.2f}s",
-                flush=True
-            )
-            start = time.perf_counter()
-            print("Starting encoder training...", flush=True)
-
             enc_loss.extend(self.train_encoder(train_loader,
                                                epochs_enc,
                                                [optimizer_encoder_1, optimizer_encoder_2],
@@ -402,11 +373,7 @@ class DeMuReFusion():
                                                    no_mask_epochs,
                                                    [],
                                                    is_val=True))
-            print(
-                f"Encoder training: {time.perf_counter() - start:.2f}s",
-                flush=True
-            )
-            
+
             # Annealing and recording temperature
             for modality_name, z_size in self.z_sizes.items():
                 self._anneal_temperature(modality_name=modality_name, annealing_strategy=temp_annealing, iter_round=iter_round, n_rounds=iteration_count)
@@ -741,24 +708,40 @@ class DeMuReFusion():
             for (mod, encoder) in self.encoders.items():
                 encoder.save_weights(self.ckpt_path / f"{mod}_encoder.weights.h5")
         return loss_trend
-    
 
-    def get_encoder_outputs(self, dataloader):
-        print("TYPE:", type(dataloader), flush=True)
+    def lock_encoders(self): 
+        for _, encoder in self.encoders.items():
+            encoder.lock = True
+
+    def get_encoder_outputs(self, dataloader: DataLoader, is_val: bool = False):
         outputs = {
             mod: {}
             for mod in self.modality_names
         }
-
-        self.clear_encoder_caches()
-        for data in dataloader:
+        for data in tqdm(dataloader):
             idx = data["id"]
             for mod, encoder in self.encoders.items():
-                x_m = convert_modality_input(data, mod)
-                z_m, z_s, _ = encoder(x_m, training=False)
-
-                z_m_masked = self.modality_masks[mod].binary_mask * z_m
-                z_s_masked = self.shared_mask.binary_mask * z_s
+                if dataloader.dataset.skip_raw_data:
+                    if encoder.lock:
+                        raise ValueError(
+                            f"Encoder '{mod}' ist gelockt, aber skip_raw_data=True liefert keine"
+                            " Rohdaten."
+                        )
+                    
+                    rep = encoder.get_cached_representation(idx, is_val=is_val)
+                else:
+                    x_m = convert_modality_input(data, mod)
+                    rep = encoder.get_representation(x_m, idx=idx, is_val=is_val)
+                if dataloader.dataset.skip_raw_data: 
+                    rep = encoder.get_cached_representation(idx, is_val=is_val)
+                else: 
+                    x_m = convert_modality_input(data, mod)
+                    rep = encoder.get_representation(x_m, idx=idx, is_val=is_val)
+                
+                # x_m = convert_modality_input(data, mod)
+                z_m, z_s, _ = encoder(representation=rep, training=False)
+                z_m_masked = (self.modality_masks[mod].binary_mask * z_m).numpy()
+                z_s_masked = (self.shared_mask.binary_mask * z_s).numpy()
                 z_m = z_m.numpy()
                 z_s = z_s.numpy()
                 indices = idx.numpy()
@@ -1381,4 +1364,21 @@ def convert_modality_input(data, modality):
     with tf.device("/GPU:0"):
         return tf.nest.map_structure(tf.convert_to_tensor, x)
 
+
+def build_model(
+        config: DeMuReFusionConfig,
+        num_train_samples: int,
+        num_val_samples: int
+        ) -> DeMuReFusion:
+
+    if isinstance(config, DeMuReMIFusionConfig):
+        return DeMuReFusionMI(config, num_train_samples, num_val_samples)
+
+    elif isinstance(config, DeMuReFusionConfig):
+        return DeMuReFusion(config, num_train_samples, num_val_samples)
+
+    else:
+        raise TypeError(
+            f"Unsupported config type: {type(config).__name__}"
+        ) 
 
