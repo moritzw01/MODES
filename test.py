@@ -276,7 +276,7 @@ def main():
     iter_round = args.iter_round
 
     print(config_path, flush=True)
-    train_config = load_train_config(config_path)
+    fusion_config, train_config = load_configs(config_path, {})
     batch_size = train_config.batch_size
     warmup_size = train_config.warmup_batch_size
     ckpt_path = train_config.experiment_path / "checkpoints"
@@ -461,3 +461,91 @@ if __name__=="__main__":
     main()
 
 
+# def main(): 
+#     """
+#     1. loads the model from the config and a checkpoint 
+#     2. loads the saved representations or calculates them with the loaded embedder 
+#     3. runs evalutaion on all 3 groups of latents, averages the results and returns the results 
+    
+    
+#     """
+#     # print("TensorFlow:", tf.__version__)
+#     # print("Physical devices:", tf.config.list_physical_devices())
+#     # print("GPUs:", tf.config.list_physical_devices("GPU"))
+#     args = parser.parse_args()
+#     data_dir = Path(args.data_dir)
+#     config_path = Path(args.config_path)
+#     cache_path = Path(args.cache_path) if args.cache_path is not None else None
+#     iter_round = args.iter_round
+
+#     print(config_path, flush=True)
+#     print("load encoder")
+#     encoder_1, encoder_2 = load_pretrained_hub_models(
+#         "dinov2_base",
+#         "bert_small_en_uncased"
+#     )
+
+#     print("load decoder")
+#     decoder_1, decoder_2 = DINOv2EmbeddingDecoder(), BERTEmbeddingDecoder()
+
+
+#     train_config = load_train_config(config_path)
+#     batch_size = train_config.batch_size
+#     warmup_size = train_config.warmup_batch_size
+#     experiment_path = train_config.experiment_path
+#     # Load data
+#     print("load data")
+#     print(data_dir) 
+
+
+#     # warmup size is the size where uncached data fits into the gpu 
+#     # batch size is the size where just the ids are loaded and the cached representations are used 
+#     # therefore results in a much bigger batch size 
+#     trainset = Multimodal3DIdent(data_dir, mode="train", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
+#     valset = Multimodal3DIdent(data_dir, mode="val", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
+#     testset = Multimodal3DIdent(data_dir, mode="test", modality_names= (ModalityType.IMAGE.value, ModalityType.TEXT.value))
+#     # train and val use cached backbone representations 
+#     train_loader = DataLoader(trainset, batch_size=batch_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
+#     val_loader = DataLoader(valset, batch_size=batch_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
+#     test_loader = DataLoader(testset, batch_size=warmup_size, shuffle=False, drop_last=False, collate_fn=collate_multimodal_fn)
+
+#     input_dims = get_dataloader_input_size(train_loader)
+#     print(input_dims)
+
+
+#     m1 = Modality(
+#         name=ModalityType.IMAGE.value,
+#         encoder=encoder_1,
+#         decoder=decoder_1,
+#         zm_size=600,
+#         input_shape=input_dims[ModalityType.IMAGE.value],
+#         representation_fn=dino_cls
+#     )
+
+#     m2 = Modality(
+#         name=ModalityType.TEXT.value,
+#         encoder=encoder_2,
+#         decoder=decoder_2,
+#         zm_size=600,
+#         input_shape=input_dims[ModalityType.TEXT.value],
+#         representation_fn=bert_pooled
+#     )
+#     modalities = {
+#             ModalityType.IMAGE.value: m1,
+#             ModalityType.TEXT.value: m2
+#     }
+
+#     fusion_config,_ = load_configs(config_path, modalities)
+#     fusion_config.ckpt_path = experiment_path / "checkpoints"
+
+#     experiment_path = make_exp_path(experiment_path)
+
+#     linear_probe(
+#         fusion_config,
+#         train_loader,
+#         test_loader,
+#         val_loader,
+#         iter_round,
+#         False,
+#         cache_path
+#     )

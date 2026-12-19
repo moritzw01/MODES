@@ -49,7 +49,7 @@ from torch.utils.data import DataLoader
 
 parser = argparse.ArgumentParser(description='DeMuRe Fusion')
 parser.add_argument('--data_dir', default="/Users/moritz/Downloads/m3di")
-parser.add_argument('--config_path', default="/Users/moritz/Documents/Uni/Master/3./multimodal learning/project/warmup/config.json")
+parser.add_argument('--config_path', default="/Users/moritz/Documents/VsCodeWorkspace/Python/MODES/mi_config.json")
 parser.add_argument('--cache_path', default=None)
 
 def main():
@@ -122,7 +122,6 @@ def main():
 
     fusion_config,_ = load_configs(config_path, modalities)
     fusion_config.ckpt_path = experiment_path / "checkpoints"
-
     experiment_path = make_exp_path(experiment_path)
 
     run(fusion_config,

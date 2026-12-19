@@ -496,7 +496,7 @@ class DeMuReMIFusionConfig(DeMuReFusionConfig):
     warmup_type: WarmUpType
 
     mi_lr: float = 1e-4
-    mi_num_iter:float = 5
+    mi_num_iter:int = 5
     l1: float | None  = 0.1
     l2: float | None = 0.1
     

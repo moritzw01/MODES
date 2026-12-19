@@ -19,3 +19,4 @@ exp/
 
 *.npz
 
+.DS_Store
