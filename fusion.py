@@ -1402,7 +1402,7 @@ class DeMuReFusionMI(DeMuReFusion):
                         m2_mask= np.stack(modality_specific_masks[self.modality_names[1]])
                         )
             checkpoint.write(str(self.ckpt_path / f"fusion_checkpoint_iter{iter_round}_extra_enc_training"))
-        return dec_loss, enc_loss, shared_loss, m_loss
+        return dec_loss, enc_loss, shared_loss, m_loss, val_dec_loss, val_enc_loss, val_shared_loss, val_m_loss
 
     
        

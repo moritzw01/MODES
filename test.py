@@ -76,11 +76,13 @@ def run_extract_stage(
     input_dims = get_dataloader_input_size(train_loader)
     print(input_dims)
 
+    fusion_config_lazy, _ = load_configs(config_path, {})
+
     m1 = Modality(
         name=ModalityType.IMAGE.value,
         encoder=encoder_1,
         decoder=decoder_1,
-        zm_size=600,
+        zm_size=fusion_config_lazy.z_sizes,
         input_shape=input_dims[ModalityType.IMAGE.value],
         representation_fn=dino_cls,
     )
@@ -89,7 +91,7 @@ def run_extract_stage(
         name=ModalityType.TEXT.value,
         encoder=encoder_2,
         decoder=decoder_2,
-        zm_size=600,
+        zm_size=fusion_config_lazy.z_sizes,
         input_shape=input_dims[ModalityType.TEXT.value],
         representation_fn=bert_pooled,
     )
