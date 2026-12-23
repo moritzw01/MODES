@@ -1,8 +1,5 @@
 # Information-Theoretic Disentanglement in Multimodal Representation Learning
 
-**Extending MODES with mutual information and textual modalities**  
-YZM5110 Practical Project — Moritz Wendekamm
-
 ## Overview
 
 This project adapts [MODES](https://github.com/uhlerlab/MODES) (Multi-mOdal Disentangled Embedding Space) to paired images and text. It investigates whether explicit mutual information (MI) regularization can improve the separation of shared and modality-specific information in a reconstruction-based multimodal representation learning framework.
