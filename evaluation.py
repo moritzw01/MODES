@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import tensorflow as tf
 from sklearn.decomposition import PCA
-from sklearn.linear_model import LogisticRegression, Ridge, SGDClassifier, SGDRegressor
+from sklearn.linear_model import LogisticRegression, Ridge, SGDClassifier, SGDRegressor, RidgeClassifierCV, RidgeClassifier
 from sklearn.metrics import accuracy_score, r2_score, roc_auc_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -103,14 +103,15 @@ def predict_regression(X_train, X_test, Y_train, Y_test, n_pca=None):
 
 
 def predict_classification(X_train, X_test, Y_train, Y_test, n_pca=None, C=0.01):
-    predictor = make_pipeline(
-        LogisticRegression(
-            solver="saga",
-            class_weight="balanced",
-            l1_ratio=0.5,
-            max_iter=1000,
-            C=C,
-            tol=0.001 # /10 the tolerance to speed up the convergence for tasks wherer there is no real solution 
+    n_classes = len(np.unique(Y_train))
+    
+    if n_classes > 20:
+        predictor = RidgeClassifier(alpha=1.0, class_weight="balanced")
+    else:
+        predictor = make_pipeline(
+        RidgeClassifierCV(
+            (0.001, 0.01, 0.1, 1),
+            class_weight="balanced"
         )
     )
     if n_pca is not None and n_pca < X_train.shape[-1]:
@@ -235,180 +236,4 @@ def phenotype_predictor(X_train,
 #             phenotypes_scores[pheno] = [acc_train, acc_test]
 
 #     return phenotypes_scores
-
-
-
-def run_eval_to_csv_and_plot(
-    train_outputs: dict,
-    test_outputs: dict,
-    train_loader,
-    test_loader,
-    factors=("object_shape", "text_phrasing", "spotlight_pos"),
-    regression_phenos=("spotlight_pos",),
-    csv_path="disentanglement_results.csv",
-    plot_path="disentanglement_plot.png"
-):
-    """
-    Führt die komplette Evaluation durch, speichert alle Metriken als CSV
-    und erstellt einen übersichtlichen Bar-Chart-Vergleich als PNG/PDF.
-    """
-    # z_all, y_all, split_indices = adapt_train_test_for_paper_eval(
-    #     train_outputs=train_outputs,
-    #     test_outputs=test_outputs,
-    #     train_loader=train_loader,
-    #     test_loader=test_loader,
-    #     factors=factors
-    # )
-
-
-    X_train, Y_train = _extract_single_split(train_outputs, train_loader, factors)
-    X_test, Y_test = _extract_single_split(test_outputs, test_loader, factors)
-
-    modalities = list(train_outputs.keys())
-    mod1, mod2 = modalities, modalities
-    rep_types = ["shared", "specific", "both"]
-
-    rows = []
-
-    for factor in factors:
-        #n_classes = len(np.unique(y_all[factor].to_numpy()))
-        n_classes = len(np.unique(Y_train[factor].to_numpy()))
-        if factor in regression_phenos:
-            metric_name = "R²"
-        elif n_classes == 2:
-            metric_name = "ROC-AUC"
-        else:
-            metric_name = "Accuracy"
-
-        # 1. Unimodale Auswertung (jede Modalität einzeln)
-        for mod in modalities:
-            for rep_type in rep_types:
-                # res = phenotype_predictor(
-                #     z_train=z_all[mod][rep_type],
-                #     y_train=y_all,
-                #     z_test=z_all[mod][rep_type],
-                #     y_test=y_all,
-                #     phenotypes=[factor],
-                #     kfold_indices=split_indices,
-                #     regression_phenos=regression_phenos
-                # )
-                res = phenotype_predictor(
-                    X_train=X_train[mod][rep_type], 
-                    X_test=X_test[mod][rep_type], 
-                    Y_train=Y_train[factor].to_numpy(), 
-                    Y_test=Y_test[factor].to_numpy(), 
-                    phenotypes=[factor],
-                    regression_phenos=regression_phenos
-                )
-                rows.append({
-                    "Factor": factor,
-                    "Metric": metric_name,
-                    "Source": mod,
-                    "Representation": rep_type,
-                    "Train_Score": float(np.mean(res[factor][0])),
-                    "Test_Score": float(np.mean(res[factor][1])),
-
-                })
-
-        # 2. Late Fusion Auswertung (beide Modalitäten gemittelt)
-        # if len(modalities) == 2:
-        #     mod1, mod2 = modalities
-        #     for rep_type in rep_types:
-        #         res_lf = phenotype_predictor_lf(
-        #             z_train_1=z_all[mod1][rep_type],
-        #             y_train_1=y_all,
-        #             z_train_2=z_all[mod2][rep_type],
-        #             y_train_2=y_all,
-        #             phenotypes=[factor],
-        #             kfold_indices=split_indices,
-        #             regression_phenos=regression_phenos
-        #         )
-        #         rows.append({
-        #             "Factor": factor,
-        #             "Metric": metric_name,
-        #             "Source": "late_fusion",
-        #             "Representation": rep_type,
-        #             "Train_Score": float(np.mean(res_lf[factor][0])),
-        #             "Test_Score": float(np.mean(res_lf[factor][1])),
-        #         })
-
-    # DataFrame erstellen und als CSV speichern
-    df = pd.DataFrame(rows)
-    df.to_csv(csv_path, index=False)
-    print(f"Ergebnisse erfolgreich gespeichert unter: {csv_path}")
-
-    # ==========================================
-    # MATPLOTLIB PLOT ERSTELLEN
-    # ==========================================
-    n_factors = len(factors)
-    fig, axes = plt.subplots(1, n_factors, figsize=(5.5 * n_factors, 4.8), dpi=200)
-    if n_factors == 1:
-        axes = [axes]
-
-    sources = modalities + (["late_fusion"] if len(modalities) == 2 else [])
-    colors = {
-        "shared": "#4C72B0",     # Blau
-        "specific": "#DD8452",   # Orange
-        "both": "#55A868",       # Grün
-    }
-
-    x = np.arange(len(sources))
-    width = 0.25
-
-    for ax, factor in zip(axes, factors):
-        sub_df = df[df["Factor"] == factor]
-        metric_label = sub_df["Metric"].iloc[0]
-
-        for i, rep_type in enumerate(rep_types):
-            rep_scores = []
-            for src in sources:
-                val = sub_df[(sub_df["Source"] == src) & (sub_df["Representation"] == rep_type)]["Test_Score"].values
-                rep_scores.append(float(val[0]) if len(val) > 0 else 0.0)
-
-            offset = (i - 1) * width
-            bars = ax.bar(
-                x + offset,
-                rep_scores,
-                width,
-                label=rep_type.capitalize(),
-                color=colors[rep_type],
-                edgecolor="black",
-                linewidth=0.6
-            )
-
-            # Werte direkt über die Balken schreiben
-            for bar in bars:
-                h = bar.get_height()
-                ax.annotate(
-                    f"{h:.2f}",
-                    xy=(bar.get_x() + bar.get_width() / 2, max(h, 0)),
-                    xytext=(0, 3),
-                    textcoords="offset points",
-                    ha="center",
-                    va="bottom",
-                    fontsize=8
-                )
-
-        ax.set_title(factor.replace("_", " ").title(), fontsize=12, fontweight="bold", pad=10)
-        ax.set_ylabel(f"Test {metric_label}", fontsize=10)
-        ax.set_xticks(x)
-        ax.set_xticklabels([s.replace("_", " ").title() for s in sources], fontsize=10)
-        ax.set_ylim(min(0.0, sub_df["Test_Score"].min() - 0.1), 1.12)
-        ax.axhline(0, color="gray", linewidth=0.8)
-        ax.grid(axis="y", linestyle="--", alpha=0.4)
-        ax.spines["top"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-
-    # Gemeinsame Legende oben mittig
-    handles, labels = axes[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=3, frameon=False, fontsize=10, bbox_to_anchor=(0.5, 1.03))
-
-    plt.tight_layout(rect=[0, 0, 1, 0.94])
-    plt.savefig(plot_path, bbox_inches="tight")
-    plt.show()
-    print(f"Plot erfolgreich gespeichert unter: {plot_path}")
-
-    return df
-
-
 

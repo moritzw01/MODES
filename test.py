@@ -1,25 +1,8 @@
 from fusion import build_model, DeMuReFusion, DeMuReFusionMI
-from data import (Multimodal3DIdent,
-                  Modality,
-                  DeMuReFusionConfig,
-                  DeMuReMIFusionConfig,
-                  TrainConfig,
-                  ModalityType,
-                  load_configs,
-                  save_configs,
-                  load_train_config,
-                  collate_multimodal_fn
-)
-from models import (BERTDecoder,
-                    DINOv2Decoder,
+
+from models import (
                     dino_cls,
-                    dino_mean,
-                    bert_cls,
                     bert_pooled,
-                    BertMeanPoolingAdapter,
-                    BertPooledAdapter,
-                    CLSAdapter,
-                    MeanPoolingAdapter,
                     BERTEmbeddingDecoder,
                     DINOv2EmbeddingDecoder
 )
@@ -32,15 +15,6 @@ import tensorflow as tf
 from torch.utils.data import DataLoader
 
 import numpy as np
-parser = argparse.ArgumentParser(description='DeMuRe Fusion')
-parser.add_argument('--data_dir', default="/home/apxye/multimodal/ID3/m3di")
-parser.add_argument('--config_path', default="/home/apxye/multimodal/ID3/exp/new_tokenizer/modes/4096/150iter/config.json")
-parser.add_argument('--cache_path', default="/home/apxye/multimodal/ID3/cache")
-parser.add_argument("--iter_round", type=int, required=True)
-parser.add_argument(
-    "--stage", choices=["extract", "probe", "all"], default="all"
-)
-
 import argparse
 import pickle
 from pathlib import Path
@@ -57,6 +31,7 @@ from data import (
     load_configs,
     load_train_config,
     collate_multimodal_fn,
+    TrainConfig
 )
 from evaluation import _extract_single_split, phenotype_predictor
 from models import (
@@ -73,6 +48,7 @@ parser.add_argument("--config_path", default="/home/apxye/multimodal/ID3/exp/new
 parser.add_argument("--cache_path", default="/home/apxye/multimodal/ID3/cache")
 parser.add_argument("--iter_round", type=int, required=True)
 parser.add_argument("--stage", choices=["extract", "probe", "all"], default="all")
+parser.add_argument("--extra_enc_train", type=int, default=0)
 
 
 def run_extract_stage(
@@ -84,6 +60,7 @@ def run_extract_stage(
     val_loader: DataLoader,
     test_loader: DataLoader,
     results_file: Path,
+    extra_enc_training: bool
 ):
     """Stage 1: Lädt Encoder/Decoder, extrahiert Repräsentationen und speichert sie."""
     print("=== STAGE 1: EXTRACT ===", flush=True)
@@ -131,7 +108,7 @@ def run_extract_stage(
         val_loader,
         test_loader,
         iter_round,
-        False,
+        enc_extra_training=extra_enc_training,
         cache_dir=cache_path,
     )
 
@@ -258,7 +235,7 @@ def run_probe_stage(
     print(f"Starte {len(tasks)} Tasks auf {n_jobs} Kernen...", flush=True)
 
     # 2. Alle Aufgaben gleichzeitig auf 16 Kernen berechnen
-    rows = Parallel(n_jobs=n_jobs, backend="multiprocessing", verbose=10)(tasks)
+    rows = Parallel(n_jobs=n_jobs, prefer="threads",verbose=10)(tasks)
 
     # 3. Ergebnisse als CSV speichern
     df_results = pd.DataFrame(rows)
@@ -274,6 +251,7 @@ def main():
     config_path = Path(args.config_path)
     cache_path = Path(args.cache_path) if args.cache_path is not None else None
     iter_round = args.iter_round
+    extra_enc_train = int(args.extra_enc_train)
 
     print(config_path, flush=True)
     fusion_config, train_config = load_configs(config_path, {})
@@ -299,16 +277,26 @@ def main():
 
 
     if args.stage in ["extract", "all"]:
-        results, fusion_config = run_extract_stage(
-            config_path=config_path,
-            cache_path=cache_path,
-            iter_round=iter_round,
-            train_config=train_config,
-            train_loader=train_loader,
-            val_loader=val_loader,
-            test_loader=test_loader,
-            results_file=results_file,
-        )
+        if results_file.exists():
+            print(f"Gecachte Repräsentationen gefunden unter {results_file} – überspringe Extraktion.")
+            # Falls args.stage == "all", laden wir sie hier gleich für die nächste Stage
+            if args.stage == "all":
+                with open(results_file, "rb") as f:
+                    results = pickle.load(f)
+
+        else: 
+
+            results, fusion_config = run_extract_stage(
+                config_path=config_path,
+                cache_path=cache_path,
+                iter_round=iter_round,
+                train_config=train_config,
+                train_loader=train_loader,
+                val_loader=val_loader,
+                test_loader=test_loader,
+                results_file=results_file,
+                extra_enc_training=extra_enc_train
+            )
 
 
     if args.stage in ["probe", "all"]:

@@ -38,17 +38,29 @@ def to_torch_cpu(x):
     return torch.from_numpy(keras.ops.convert_to_numpy(x)).cpu()
 
 
-def plot_losses(out_path: Path, modality_loss, shared_loss, enc_loss, val_mod_loss, val_shared_loss, val_enc_loss): 
-    _, axs = plt.subplots(1,3, figsize=(12, 4))
-    axs[0].plot(modality_loss)
-    axs[0].plot(val_mod_loss)
-    axs[0].set_title("modality-specific training loss")
-    axs[1].plot(shared_loss)
-    axs[1].plot(val_shared_loss)
-    axs[1].set_title("shared training loss")
-    axs[2].plot(enc_loss)
-    axs[2].plot(val_enc_loss)
+def plot_losses(out_path: Path, modality_loss, shared_loss, enc_loss, val_mod_loss= None, val_shared_loss = None, val_enc_loss = None): 
+    _, axs = plt.subplots(1, 3, figsize=(12, 4))
+
+    axs[0].plot(modality_loss, label="Training")
+    if val_mod_loss is not None:
+        axs[0].plot(val_mod_loss, label="Validation")
+    axs[0].set_title("Modality-specific training loss")
+
+    axs[1].plot(shared_loss, label="Training")
+    if val_shared_loss is not None:
+        axs[1].plot(val_shared_loss, label="Validation")
+    axs[1].set_title("Shared training loss")
+
+    axs[2].plot(enc_loss, label="Training")
+    if val_enc_loss is not None:
+        axs[2].plot(val_enc_loss, label="Validation")
     axs[2].set_title("Encoder training loss")
+
+    for ax in axs:
+        ax.legend(loc="best")
+        ax.set_xlabel("Iteration")
+        ax.set_ylabel("Loss")
+
     plt.tight_layout()
     plt.savefig(out_path / "train_curves.pdf")
 

@@ -2,61 +2,6 @@
 import keras
 import tensorflow as tf
 
-class DINOv2Decoder(keras.Model):
-
-    def __init__(
-        self,
-        latent_dim=256,
-        image_size=224,
-        channels=3,
-        **kwargs
-    ):
-        super().__init__(**kwargs)
-
-        assert image_size == 224, "Currently supports 224x224"
-
-        self.decoder = keras.Sequential([
-
-            # Project latent vector into spatial representation
-            keras.layers.Dense(7 * 7 * 256, activation="gelu"),
-            keras.layers.Reshape((7, 7, 256)),
-
-            # 7 -> 14
-            keras.layers.Conv2DTranspose(
-                256, 4, strides=2, padding="same",
-                activation="gelu"
-            ),
-
-            # 14 -> 28
-            keras.layers.Conv2DTranspose(
-                128, 4, strides=2, padding="same",
-                activation="gelu"
-            ),
-
-            # 28 -> 56
-            keras.layers.Conv2DTranspose(
-                64, 4, strides=2, padding="same",
-                activation="gelu"
-            ),
-
-            # 56 -> 112
-            keras.layers.Conv2DTranspose(
-                32, 4, strides=2, padding="same",
-                activation="gelu"
-            ),
-
-            # 112 -> 224
-            keras.layers.Conv2DTranspose(
-                channels, 4, strides=2, padding="same",
-                activation="sigmoid"
-            )
-
-        ])
-
-    def call(self, z, training=False):
-        return self.decoder(z, training=training)
-
-
 class DINOv2EmbeddingDecoder(keras.Model):
     def __init__(self, latent_dim=256, output_dim=768, **kwargs):
         super().__init__(**kwargs)
@@ -66,43 +11,6 @@ class DINOv2EmbeddingDecoder(keras.Model):
             keras.layers.Dense(512, activation="gelu"),
             keras.layers.LayerNormalization(),
             keras.layers.Dense(output_dim)
-        ])
-
-    def call(self, z, training=False):
-        return self.decoder(z, training=training)
-
-
-class BERTDecoder(keras.Model):
-
-    def __init__(
-        self,
-        latent_dim=256,
-        sequence_length=128,
-        vocab_size=30522,
-        hidden_dim=512,
-        **kwargs
-    ):
-        super().__init__(**kwargs)
-
-        self.sequence_length = sequence_length
-        self.vocab_size = vocab_size
-
-        self.decoder = keras.Sequential([
-
-            keras.layers.Dense(hidden_dim, activation="gelu"),
-            keras.layers.LayerNormalization(),
-
-            keras.layers.Dense(hidden_dim, activation="gelu"),
-
-            # Reconstruct token distributions
-            keras.layers.Dense(
-                sequence_length * vocab_size
-            ),
-
-            keras.layers.Reshape(
-                (sequence_length, vocab_size)
-            )
-
         ])
 
     def call(self, z, training=False):
@@ -122,6 +30,72 @@ class BERTEmbeddingDecoder(keras.Model):
 
     def call(self, z, training=False):
         return self.decoder(z, training=training)
+
+
+from keras import layers
+
+class ImageCNNDecoder(tf.keras.Model):
+    """
+    Rekonstruiert ein RGB-Bild (z.B. 64x64x3) aus dem latenten Vektor z [B, z_dim].
+    Falls eure Bilder 128x128 sind, einfach einen weiteren Conv2DTranspose-Block anhängen.
+    """
+    def __init__(self, img_size=64, channels=3):
+        super().__init__()
+        self.init_res = img_size // 16  # 4 bei 64x64
+        self.fc = layers.Dense(self.init_res * self.init_res * 256, activation="gelu")
+        self.reshape = layers.Reshape((self.init_res, self.init_res, 256))
+        
+        self.up = tf.keras.Sequential([
+            # 4x4 -> 8x8
+            layers.Conv2DTranspose(256, kernel_size=4, strides=2, padding="same", activation="gelu"),
+            layers.BatchNormalization(),
+            # 8x8 -> 16x16
+            layers.Conv2DTranspose(128, kernel_size=4, strides=2, padding="same", activation="gelu"),
+            layers.BatchNormalization(),
+            # 16x16 -> 32x32
+            layers.Conv2DTranspose(64, kernel_size=4, strides=2, padding="same", activation="gelu"),
+            layers.BatchNormalization(),
+            # 32x32 -> 64x64
+            layers.Conv2DTranspose(channels, kernel_size=4, strides=2, padding="same", activation="sigmoid"),
+        ])
+
+    def call(self, z, training=False):
+        x = self.fc(z)
+        x = self.reshape(x)
+        return self.up(x, training=training)
+
+
+class Text1DCNNDecoder(tf.keras.Model):
+    """
+    Rekonstruiert Token-Logits [B, seq_len, vocab_size] aus z [B, z_dim].
+    Erzwingt über 1D-Convolutions die sequenzielle Satzstruktur (text_phrasing).
+    """
+    def __init__(self, seq_len=32, vocab_size=30522):  # 30522 = standard bert-uncased vocab
+        super().__init__()
+        self.init_len = seq_len // 8  # 4 bei seq_len=32
+        self.fc = layers.Dense(self.init_len * 256, activation="gelu")
+        self.reshape = layers.Reshape((self.init_len, 256))
+        
+        self.up = tf.keras.Sequential([
+            # 4 -> 8
+            layers.Conv1DTranspose(256, kernel_size=4, strides=2, padding="same", activation="gelu"),
+            layers.BatchNormalization(),
+            # 8 -> 16
+            layers.Conv1DTranspose(128, kernel_size=4, strides=2, padding="same", activation="gelu"),
+            layers.BatchNormalization(),
+            # 16 -> 32
+            layers.Conv1DTranspose(128, kernel_size=4, strides=2, padding="same", activation="gelu"),
+            layers.BatchNormalization(),
+            # Projektion auf Vokabular-Logits für Cross-Entropy-Loss
+            layers.Conv1D(vocab_size, kernel_size=3, padding="same")
+        ])
+
+    def call(self, z, training=False):
+        x = self.fc(z)
+        x = self.reshape(x)
+        return self.up(x, training=training)
+
+
 
 
 from pathlib import Path

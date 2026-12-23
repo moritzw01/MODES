@@ -27,21 +27,15 @@ import pickle
 
 import keras_hub
 
-from models import (BERTDecoder,
-                    DINOv2Decoder,
+from models import (
                     dino_cls,
                     dino_mean,
                     bert_cls,
                     bert_pooled,
-                    BertMeanPoolingAdapter,
-                    BertPooledAdapter,
-                    CLSAdapter,
-                    MeanPoolingAdapter,
                     BERTEmbeddingDecoder,
                     DINOv2EmbeddingDecoder
 )
 from data import Multimodal3DIdent, Modality, DeMuReFusionConfig, DeMuReMIFusionConfig, TrainConfig, ModalityType, load_configs, save_configs, load_train_config, collate_multimodal_fn
-from evaluation import run_eval_to_csv_and_plot
 
 
 
@@ -49,7 +43,7 @@ from torch.utils.data import DataLoader
 
 parser = argparse.ArgumentParser(description='DeMuRe Fusion')
 parser.add_argument('--data_dir', default="/Users/moritz/Downloads/m3di")
-parser.add_argument('--config_path', default="/Users/moritz/Documents/VsCodeWorkspace/Python/MODES/mi_config.json")
+parser.add_argument('--config_path', default="/Users/moritz/Documents/VsCodeWorkspace/Python/MODES/exp/config32.json")
 parser.add_argument('--cache_path', default=None)
 
 def main():
@@ -72,7 +66,7 @@ def main():
     decoder_1, decoder_2 = DINOv2EmbeddingDecoder(), BERTEmbeddingDecoder()
 
     
-    train_config = load_train_config(config_path)
+    fusion_config_lazy, train_config = load_configs(config_path, {})
     batch_size = train_config.batch_size
     warmup_size = train_config.warmup_batch_size
     experiment_path = train_config.experiment_path
@@ -102,7 +96,7 @@ def main():
         name=ModalityType.IMAGE.value,
         encoder=encoder_1,
         decoder=decoder_1,
-        zm_size=600,
+        zm_size=fusion_config_lazy.specific_size,
         input_shape=input_dims[ModalityType.IMAGE.value],
         representation_fn=dino_cls
     )
@@ -111,7 +105,7 @@ def main():
         name=ModalityType.TEXT.value,
         encoder=encoder_2,
         decoder=decoder_2,
-        zm_size=600,
+        zm_size=fusion_config_lazy.specific_size,
         input_shape=input_dims[ModalityType.TEXT.value],
         representation_fn=bert_pooled
     )
@@ -122,6 +116,7 @@ def main():
 
     fusion_config,_ = load_configs(config_path, modalities)
     fusion_config.ckpt_path = experiment_path / "checkpoints"
+
     experiment_path = make_exp_path(experiment_path)
 
     run(fusion_config,
@@ -198,8 +193,6 @@ def run(fusion_config: DeMuReFusionConfig,
          experiment_path / "checkpoints" / "test_output_reps.pkl"
     )
 
-    # dict with modality specific representations z_m, z_s per sample 
-    # z_s = outputs[modality][idx][shared] as numpy array
 
 def save_outputs(model: DeMuReFusion,
                  loader: DataLoader,

@@ -459,6 +459,7 @@ class DeMuReFusionConfig(BaseModel):
 
     #modalities: Dict[ModalityType, Modality] = field(default_factory=dict, init=False, repr=False)
     shared_size: int = 128
+    specific_size: int = 64
     
     @property
     def modality_names(self) -> list[str]:
@@ -501,6 +502,8 @@ class DeMuReMIFusionConfig(DeMuReFusionConfig):
     l2: float | None = 0.1
     
     burn_duration: float | None = None
+    plateau_duration: float | None = None
+    
 class TrainConfig(BaseModel):
 
     batch_size: int

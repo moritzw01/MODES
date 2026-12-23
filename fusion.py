@@ -249,7 +249,7 @@ class DeMuReFusion():
             path = self.ckpt_path / f"fusion_checkpoint_iter{iter_round}"
 
         status = checkpoint.read(str(path))
-        status.assert_consumed()
+        status.expect_partial()
 
         print(f"Checkpoint restored: {path}")
     
@@ -370,7 +370,7 @@ class DeMuReFusion():
                                                [optimizer_encoder_1, optimizer_encoder_2],
                                                is_val=False))
             val_enc_loss.extend(self.train_encoder(val_loader,
-                                                   no_mask_epochs,
+                                                   epochs_enc,
                                                    [],
                                                    is_val=True))
 
@@ -380,8 +380,7 @@ class DeMuReFusion():
                 modality_specific_masks[modality_name].append(self.modality_masks[modality_name].binary_mask.numpy())
             self._anneal_temperature(modality_name='shared', annealing_strategy=temp_annealing, iter_round=iter_round, n_rounds=iteration_count)           
             shared_mask.append(self.shared_mask.binary_mask.numpy()) 
-            #tf.keras.backend.clear_session()
-            #gc.collect() 
+
             # Prepare the data as a dictionary or list of lists
             np.savez(self.ckpt_path / "train_tracker.npz",
                      modality_loss=m_loss,
@@ -394,9 +393,9 @@ class DeMuReFusion():
                      m1_mask= np.stack(modality_specific_masks[self.modality_names[0]]),
                      m2_mask= np.stack(modality_specific_masks[self.modality_names[1]])
                      )
-            if iter_round >50: 
-                if iter_round%20 == 0: 
-                    checkpoint.write(str(self.ckpt_path / f"fusion_checkpoint_iter{iter_round}"))
+
+            if iter_round%10 == 0: 
+                checkpoint.write(str(self.ckpt_path / f"fusion_checkpoint_iter{iter_round}"))
 
         if extra_encoder_training is not None:
             enc_loss.extend(self.train_encoder(train_loader,
@@ -827,6 +826,7 @@ class BetaWarmUpScheduler():
         self.l1_end_value = fusion_config.l1
         self.l2_end_value = fusion_config.l2
         self.burn_duration = fusion_config.burn_duration
+        self.plateau_duration = fusion_config.plateau_duration
         self.current_l1 = 0 
         self.curretn_l2 = 0 
         self.scheduler_l1: CompositeParamScheduler = self.build_scheduler(start_value=0,
@@ -836,6 +836,10 @@ class BetaWarmUpScheduler():
 
     
     def build_scheduler(self, start_value, end_value):
+        ramp_duration = 1.0 - self.burn_duration - self.plateau_duration
+        assert self.burn_duration >= 0 and self.plateau_duration >= 0 and ramp_duration > 0, (
+            f" burn ({self.burn_duration}) + plateau ({self.plateau_duration}) < 1.0 !"
+        )
         burn = ConstantParamScheduler(value=0)
 
         if self.warmup_type.value == "linear_burn":
@@ -845,10 +849,13 @@ class BetaWarmUpScheduler():
         else: 
             ramp = ConstantParamScheduler(end_value)
 
+        plateau = ConstantParamScheduler(value=end_value)
+
+
         return CompositeParamScheduler(
-            schedulers=[burn, ramp],
-            lengths=[self.burn_duration, 1-self.burn_duration],
-            interval_scaling=['rescaled', 'rescaled']
+            schedulers=[burn, ramp, plateau],
+            lengths=[self.burn_duration, 1-self.burn_duration-self.plateau_duration, self.plateau_duration],
+            interval_scaling=['rescaled', 'rescaled', 'rescaled']
         )
 
 
@@ -1210,7 +1217,7 @@ class DeMuReFusionMI(DeMuReFusion):
             self.shared_mi_optimizer.apply_gradients(
                 zip(gradients, self.shared_mi_estimator.trainable_variables)
             )
-        return
+        return mi_loss
 
 
     def train(self,
@@ -1289,9 +1296,7 @@ class DeMuReFusionMI(DeMuReFusion):
             optimizer_4 = tf.keras.optimizers.Adam(learning_rate=lr_dec, clipvalue=1)
             self.mask = True
 
-        for iter_round in range(iteration_count):
-            start = time.perf_counter()
-            print("Starting modality optimization...", flush=True)
+        for iter_round in tqdm(range(iteration_count)):
             m, c = self.optimize_modality_latent(
                 trainloader,
                 epochs_dec,
@@ -1312,13 +1317,7 @@ class DeMuReFusionMI(DeMuReFusion):
                 is_val=True
                 )
             val_m_loss.extend(m_v)
-            print(
-                f"Modality optimization: {time.perf_counter() - start:.2f}s",
-                flush=True
-            )
 
-            start = time.perf_counter()
-            print("Starting shared optimization...", flush=True)
             shared_loss.extend(self.optimize_shared_latent(
                 trainloader,
                 epochs_dec,
@@ -1332,12 +1331,6 @@ class DeMuReFusionMI(DeMuReFusion):
                 [val_optimizer_3,val_optimizer_4],
                 is_val=True)
                 )
-            print(
-                f"Shared optimization: {time.perf_counter() - start:.2f}s",
-                flush=True
-            )
-            start = time.perf_counter()
-            print("Starting encoder training...", flush=True)
             enc, i = self.train_encoder(
                 trainloader,
                 epochs_enc,
@@ -1357,11 +1350,7 @@ class DeMuReFusionMI(DeMuReFusion):
                 is_val= True
                 )
             val_enc_loss.extend(enc_v)
-            print(
-                f"Encoder training: {time.perf_counter() - start:.2f}s",
-                flush=True
-            )
-            
+
             # Annealing and recording temperature
             for modality_name, z_size in self.z_sizes.items():
                 self._anneal_temperature(modality_name=modality_name, annealing_strategy=temp_annealing, iter_round=iter_round, n_rounds=iteration_count)
@@ -1384,9 +1373,8 @@ class DeMuReFusionMI(DeMuReFusion):
                                  m2_mask= np.stack(modality_specific_masks[self.modality_names[1]])
                                  )
 
-            if iter_round >50: 
-                if iter_round%20 == 0: 
-                    checkpoint.write(str(self.ckpt_path / f"fusion_checkpoint_iter{iter_round}"))
+            if iter_round%10 == 0: 
+                checkpoint.write(str(self.ckpt_path / f"fusion_checkpoint_iter{iter_round}"))
 
         if extra_encoder_training is not None:
             enc, i = self.train_encoder(
